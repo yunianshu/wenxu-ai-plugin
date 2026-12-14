@@ -9,17 +9,17 @@
 - `codex`：Codex 命令行。
 - `claude`：Claude Code 命令行。
 - `agy`：Antigravity 命令行。它的模型名自带推理深度（比如以 `-high` 结尾）。
-- `zcode`：智谱 ZCode 命令行。它不走 ACP，每次单轮执行并取回结果；模型在 ZCode 自己的设置里选。
+- `zcode` 使用 ZCode 命令行。指定平台、模型或推理深度时通过会话接口选模。
 - `openclaw`：OpenClaw 命令行。它的 ACP 需要后台常驻服务，因此改用无头单次运行命令；每次都是新一轮，不支持续聊。
 - `acp`：其余支持 Agent Client Protocol 的工具或你自研的 Agent。脚本内置了轻量客户端，只要启动命令能在标准输入输出上提供 ACP 服务就能直接接入。
 
 手动添加一个成员：
 
 ```bash
-cast.py member <名字> <codex|claude|agy|zcode|openclaw|acp> [--] <启动命令…> [--model M] [--effort E] [--env-file F]
+cast.py member <名字> <codex|claude|agy|zcode|openclaw|acp> [--provider P] [--model M] [--effort E] [--env-file F] [--] <启动命令…>
 ```
 
-如果启动命令本身带有 `--model`、`--effort` 或 `--env-file` 参数，把启动命令放在 `--` 后面，避免被脚本误解析。
+如果启动命令本身带有 `--provider`、`--model`、`--effort` 或 `--env-file` 参数，把启动命令放在 `--` 后面，避免被脚本误解析。
 
 加完直接按需使用即可，也可以跑 `cast.py test <名字>` 试跑确认。`agents.json` 里登记了 `cast.py setup` 自动识别的清单，想让它自动认出新工具，往里加一条即可：`short` 是平时聊天时的简称，`login` 是它的登录子命令（没有可不写）。
 
@@ -31,7 +31,7 @@ cast.py member <名字> <codex|claude|agy|zcode|openclaw|acp> [--] <启动命令
 
 在技能目录运行 `python3 cast.py setup`。同一份配置可供多个宿主使用。已有的有效命令和场景顺序会保留。
 
-- ZCode 优先查找命令行和常规安装目录。在 Windows 上也会读取当前用户和本机的安装位置，寻找 `resources/glm/zcode.cjs`，经 Node.js 启动。若未登记安装位置，可用 `python3 cast.py member zcode zcode "<安装目录>/resources/glm/zcode.cjs"`。用 `--to zcode` 可指定它，模型和思考深度在 ZCode 内选择。
+- ZCode 优先查找命令行和常规安装目录。在 Windows 上也会读取当前用户和本机的安装位置，寻找 `resources/glm/zcode.cjs`，经 Node.js 启动。若未登记安装位置，可用 `python3 cast.py member zcode zcode "<安装目录>/resources/glm/zcode.cjs"`。用 `--to zcode` 指定它。
 - Kimi Code 使用 `kimi acp`，还会查找用户的 npm 和本地命令目录。自定义路径可用 `python3 cast.py member kimi acp "<程序路径>/kimi.cmd" acp`。用 `python3 cast.py models kimi` 检查 ACP 握手并列出模型，发任务时指定 `--to kimi`。
 - 从这两个宿主调用其他助手时，脚本根据 `ZCODE_SESSION_ID`、`KIMI_CODE_SESSION_ID` 或 `KIMI_SESSION_ID` 识别自己，子进程不继承这些标记。识别有误时用 `--me zcode` 或 `--me kimi` 显式指定发起方。
 
@@ -73,16 +73,31 @@ after: 拿到回答后的处理方式 （可选：脚本会在结果末尾提示
 
 ## 模型和思考深度
 
-派发前用 `python3 cast.py models <成员> [--scene 场景] [--cwd 目录] [--model M] [--effort E]` 查看配置和可用信息。单次参数优先于场景的成员设置、成员默认值及场景建议。查询不会应用模型切换，不会运行试写任务。为避免加载无关项目，工作目录应与实际任务一致。
+派发前用 `python3 cast.py models <成员> [--scene 场景] [--cwd 目录] [--provider P] [--model M] [--effort E]` 查看配置和可用信息。单次参数优先于场景的成员设置、成员默认值及场景建议。查询不会应用模型切换，不会运行试写任务。为避免加载无关项目，工作目录应与实际任务一致。
 
-- ZCode 读取 `~/.zcode/v2/provider_config.json` 与内置模型目录，按平台和模型 ID 匹配个人规则。停用项单列状态，模型顺序不代表默认选择。续聊前和任务结束后只读取对应会话的 `runtime/model_selection` 事件，不使用其他会话推测当前型号。
+- ZCode 读取 `~/.zcode/v2/provider_config.json` 与内置模型目录，按平台和模型 ID 匹配个人规则。停用项单列状态，模型顺序不代表默认选择。普通单次命令通过对应会话的 `runtime/model_selection` 核实选择。选模调用直接核对会话及本轮回复。
 - Kimi Code、OpenCode 等 ACP 助手使用会话返回的当前值。派发时在原会话里核对切换结果，再发送任务。若客户端明确拒绝指定型号或深度，任务不会发出。模型输入能力和 ACP 通道能力分别展示。
 - Codex、Claude Code、OpenClaw 读取可用的配置字段，Codex 和 Claude Code 返回型号时补充运行回报。Antigravity 无显式型号时尝试通过 ACP 获取新会话默认值。配置预估不保证服务端实际路由。
 - Python 3.11 起可通过标准库读取 TOML 配置和 Kimi 模型能力。较早版本仍可读取 JSON、ACP 会话与显式参数。缺少可靠证据时保留未知状态，不从候选清单中猜测型号。
 
-默认不锁死模型，让各工具用自己的默认配置，模型更新改名时无需手动维护。场景里的 `effort` 只是默认建议：如果某个工具没有对应档位，会回退到它自己的默认；只有通过 `cast.py set` 明确指定的模型或深度才是硬要求，不匹配时会直接报错并列出可选项。
+场景里的 `effort` 是建议，缺少对应档位时可以使用客户端默认深度。显式指定的型号和深度是硬要求。
 
 顺位、模型和深度都按“场景 + 成员”独立保存。只想临时改一次，调用 `cast.py run` 时带上 `--to <成员> --model M --effort E` 即可，不会改写保存的默认配置。
+
+### ZCode 选模
+
+`--provider` 仅适用于 ZCode 成员。平台和型号优先匹配完整 ID，其次按名称或 ID 忽略大小写做完整匹配。跨平台同名时补充平台，平台重名时使用提示中的 ID。只给平台且没有预设型号时，在该平台内自动选。以下命令在技能目录执行。
+
+```powershell
+python3 cast.py models zcode --scene review --model auto --task "审查大型改动，定位复杂根因"
+python3 cast.py set review --for zcode --provider "平台甲" --model auto
+python3 cast.py run review . "检查兼容性" --to zcode --provider "平台乙" --model "模型B"
+python3 cast.py set review --for zcode --provider default --model default
+```
+
+自动选择仅在当前会话可用的组合内进行。先限定平台和明确的深度要求，检查任务中明确提出的图片、PDF、视频或音频输入需求。再按任务字节数粗估窗口，长文或大型改动优先更大窗口，详细报告优先更大输出，复杂分析和评审优先匹配推理档位。条件相当时优先当前组合。规则只使用客户端声明和任务文本，不推断价格、速度或账号余额。文本通道不会自动上传附件。
+
+预览用 `--task` 提供摘要，只请求候选，不发送摘要。正式执行使用完整任务，包含附加差异的提示词长度也会影响容量判断。选模需要支持 `app-server --stdio` 的 ZCode。派发先用 `session/setModel` 确认组合并禁用工作区上次选择的持久化，再向同一会话发送任务。只读场景用 `plan`，写入场景用 `edit`。额外授权需人工处理。续聊用 `--resume zcode:会话ID`，需要切换时可再指定平台和模型。没有选模设置的命令保留原有 `-p` 调用方式，显式选模失败时不会回退到它。
 
 ## 二次开发与改脚本本身
 
@@ -92,7 +107,7 @@ after: 拿到回答后的处理方式 （可选：脚本会在结果末尾提示
 python3 -X utf8 -B -m unittest discover -s tools/tests -p 'test_agent_cast.py' -v
 ```
 
-测试使用临时配置和模拟进程，覆盖自定义安装位置、宿主识别、ZCode 多平台同名模型和会话匹配、ACP 查询与切换、分块回复、续聊和配置缺失。
+测试使用临时配置和模拟进程，覆盖自定义安装位置、宿主识别、ZCode 跨平台选模和回复核对、预览、权限请求、ACP 查询与切换、分块回复、续聊和配置缺失。
 
 可调节的环境变量：
 - `AGENT_CAST_TIMEOUT`：单轮最长等待分钟数（默认 60）

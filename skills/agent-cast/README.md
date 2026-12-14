@@ -49,13 +49,28 @@ python3 cast.py models kimi --scene work --cwd .
 
 上下文上限表示模型容量，实际可用空间还受历史消息和工具输出影响。模型能力、客户端支持的输入、实际写入权限和账号额度需要分别判断。
 
+## 让 ZCode 指定或自动选择平台与模型
+
+可以说“让 ZCode 用平台甲的模型 A 检查方案”，也可以说“让 ZCode 根据任务自动选，优先考虑长上下文”。只指定平台时，自动选择的范围限于该平台。命令中的平台名、模型 ID 请替换成 `models zcode` 列出的实际值。
+
+```powershell
+python3 cast.py models zcode --scene plan --cwd . --model auto --task "分析整个仓库的架构"
+python3 cast.py run plan . "分析整个仓库的架构" --to zcode --model auto
+python3 cast.py run ask . "定位失败根因" --to zcode --provider "平台甲" --model "模型A"
+python3 cast.py run review . "审查这次改动" --to zcode --provider "平台甲" --model auto
+```
+
+预览只在本地用任务摘要做选择。正式执行会查询当前会话的候选，按输入类型、容量、推理档位等条件选择并说明理由。手动选择遇到重名、停用或切换未生效时会在派发前停止。任务结束后按本轮回复核对平台和型号。
+
+新任务没有选模偏好时，主助手会使用 `--model auto`。直接运行脚本时，若没有选模参数或已保存的偏好，仍使用 ZCode 原有默认设置。选模需要 ZCode 支持 `app-server --stdio`，不会改写平台密钥或全局默认选择。持久化场景偏好见[扩展说明](references/extend.md)。
+
 ## 改设置、自定义场景和二次开发
 
 装完不是固定的，怎么顺手怎么调：
 
 **1. 随时改默认设置和模型**
 
-直接跟助手说就能改，平时不指定时各工具会用自己的默认模型，厂商换代也不用折腾：
+直接跟助手说就能调整默认安排，也可以只改一次。
 
 - “看看现在默认都是怎么安排的”
 - “以后审改动默认找 Gemini”
@@ -78,7 +93,7 @@ python3 cast.py models kimi --scene work --cwd .
 
 内置 15 个工具的自动识别（2026 年 12 月于 macOS 实测通过，登记在 `agents.json`）：
 
-- **直接调用命令行**：Codex、Claude Code、Antigravity、智谱 ZCode（需先装好桌面应用）、OpenClaw（每次新开一轮，不支持续聊）
+- **直接调用命令行**：Codex、Claude Code、Antigravity、智谱 ZCode（选模时使用其会话接口）、OpenClaw（每次新开一轮，不支持续聊）
 - **通过 ACP 协议接入**（内置轻量客户端）：Gemini CLI、Grok Build（原 Cursor）、OpenCode、Hermes Agent、pi（需另装 `pi-acp`）、DeepSeek Harness、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code
 
 名录里的 macOS 验证记录来自上游。本仓库的回归测试使用模拟 CLI 和 ACP 服务，实际模型可用性取决于各工具的登录状态与服务配置。

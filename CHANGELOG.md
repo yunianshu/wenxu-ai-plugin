@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Add
 
 ### Changed
 
+- 2026-12-14 更新 [agent-cast](skills/agent-cast/README.md) `0.1.0+wenxu.3`。ZCode 支持指定平台和模型、限定平台自动选模及跨平台按任务选模。预览不发送任务，执行时核对会话选择和本轮回复。目录摘要 `711876895749`。
+
 - 2026-12-14 更新 [agent-cast](skills/agent-cast/README.md) `0.1.0+wenxu.2`。派发给其他助手前检查型号、推理深度和已知能力，按平台列出 ZCode 的模型与开关状态，区分配置默认、请求值和本次会话选择。目录摘要 `529f5c7ed1e9`。
 
 - Codex 分发改为同步 CLI 确认的本地插件源并执行官方 plugin add，验证安装版本与完整缓存，修复只复制 Skills 导致钩子仍旧的问题。

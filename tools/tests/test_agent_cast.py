@@ -68,6 +68,62 @@ else:
 '''
 
 
+ZCODE_SERVER = r'''
+import json, os, sys
+
+assert sys.argv[1:] == ["app-server", "--stdio"]
+assert os.environ["AGENT_CAST_ACTIVE"] == "1"
+rows = json.loads(os.environ["CAST_TEST_CATALOG"])
+current = rows[0]["ref"]
+sid = "sess_z"
+previous = {"info":{"messageId":"old","role":"assistant","sessionId":sid,"model":current},
+            "parts":[{"type":"text","text":"旧回复"}]}
+messages = [previous]
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg["method"]
+    params = msg["params"]
+    with open(os.environ["CAST_TEST_METHODS"],"a") as out:
+        print(method,file=out)
+    if method in ("session/create","session/resume"):
+        assert os.path.samefile(params["workspace"]["workspacePath"], os.getcwd())
+        if method == "session/create":
+            assert params["persistence"] == "deferred" and params["titleGenerationEnabled"] is False
+            assert params["mode"] == ("edit" if os.getenv("CAST_TEST_REJECT") == "permission" else "plan")
+        else:
+            assert params["sessionId"] == sid
+        print(json.dumps({"id":msg["id"],"method":"session/requestRuntimePreferences"}),flush=True)
+        assert "result" in json.loads(sys.stdin.readline())
+    elif method == "session/setMode":
+        assert params == {"sessionId":sid,"mode":"plan"}
+    elif method == "session/setModel":
+        assert params["sessionId"] == sid and params["persistAsWorkspaceLastUsed"] is False
+        if os.getenv("CAST_TEST_REJECT") != "switch":
+            current = params["model"]
+    elif method == "session/send":
+        assert params["sessionId"] == sid and params["modelSelection"] == current
+        assert "中文测试" in params["content"]
+        assert current["providerId"] == "b" and current["modelId"] == "shared"
+        if os.getenv("CAST_TEST_REJECT") == "permission":
+            print(json.dumps({"id":99,"method":"interaction/requestPermission"}),flush=True)
+            assert "error" in json.loads(sys.stdin.readline())
+        print(json.dumps({"method":"state.updated","params":{"sessionId":"other","reason":"prompt_failed"}}))
+        print(json.dumps({"method":"state.updated","params":{"sessionId":sid,"reason":"prompt_completed"}}))
+    elif method == "session/read":
+        assert params["sessionId"] == sid
+        actual = rows[0]["ref"] if os.getenv("CAST_TEST_REJECT") == "reply" else current
+        if os.getenv("CAST_TEST_REJECT") != "stale":
+            messages.append({"info":{"messageId":"new","sessionId":sid,"role":"assistant","model":actual,"finish":"stop"},
+                             "parts":[{"type":"reasoning","text":"内部内容"},{"type":"text","text":"本轮回执"}]})
+    else:
+        raise AssertionError(method)
+    result = {"session":{"sessionId":sid},"settings":{"model":{"current":current,"available":rows}},"messages":messages}
+    if method == "session/send":
+        result = {"sessionId":sid,"accepted":True}
+    print(json.dumps({"id":msg["id"],"result":result}),flush=True)
+'''
+
+
 class AgentCastTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="cast 中文 ")
@@ -139,6 +195,105 @@ class AgentCastTests(unittest.TestCase):
         self.assertIn("会话记录 平台乙", active[0])
         self.assertIn("深度 max", active[0])
         self.assertEqual(cast._model_details(member, "", "", str(self.home), "unrelated", after=True), [])
+
+    def prepare_zcode(self):
+        script = self.home / "会话.py"
+        script.write_text(ZCODE_SERVER, encoding="utf-8")
+        config = {"members": {"zcode": {"kind": "zcode", "cmd": [sys.executable, "-I", "-X", "utf8", str(script)]},
+                              "kimi": {"kind": "acp", "cmd": ["kimi", "acp"]}}, "scenes": {}, "tested": {}}
+        cast.save(config)
+        rows = [
+            {"ref": {"providerId": "a", "modelId": "shared"}, "providerLabel": "平台甲", "contextWindow": 32000,
+             "maxOutputTokens": 4096, "reasoning": {"levels": [{"value": "low"}], "defaultLevel": "low"}},
+            {"ref": {"providerId": "b", "modelId": "shared"}, "providerLabel": "平台乙", "contextWindow": 128000,
+             "maxOutputTokens": 16384, "reasoning": {"levels": [{"value": "high"}], "defaultLevel": "high"},
+             "properties": {"inputFormat": {"supportsImage": True}}},
+            {"ref": {"providerId": "a", "modelId": "long"}, "providerLabel": "平台甲", "contextWindow": 256000},
+            {"ref": {"providerId": "b", "modelId": "off"}, "providerLabel": "平台乙", "enabled": False,
+             "contextWindow": 999999},
+        ]
+        events = self.home / "events.txt"
+        os.environ["CAST_TEST_METHODS"] = str(events)
+        os.environ["CAST_TEST_CATALOG"] = json.dumps(rows)
+        return events, {"current": rows[0]["ref"], "available": rows}
+
+    def test_zcode_model_ranking_uses_task_and_respects_limits(self):
+        _, catalog = self.prepare_zcode()
+        for task, provider, effort, pid, model in [
+            ("简单解释", "", "", "a", "shared"), ("分析截图", "", "", "b", "shared"),
+            ("定位复杂根因", "", "", "b", "shared"), ("复核", "", "high", "b", "shared"),
+            ("整理长文", "", "", "a", "long"), ("详细报告", "", "", "b", "shared"),
+            ("整理长文", "平台乙", "", "b", "shared"), ("简单解释", "b", "", "b", "shared"),
+        ]:
+            with self.subTest(task=task, provider=provider):
+                choice, detail = cast._zcode_choose(catalog, {"task": task, "provider": provider}, "auto", effort, task)
+                self.assertEqual((choice["providerId"], choice["modelId"]), (pid, model))
+                self.assertIn("自动选择", detail)
+        for opts, model, effort in [
+            ({}, "shared", ""), ({"provider": "平台甲"}, "off", ""), ({"provider": "不存在"}, "auto", ""),
+            ({"provider": "a", "task": "分析图片"}, "auto", ""), ({"firm": True}, "auto", "max"),
+        ]:
+            with self.assertRaises(cast.Fail):
+                cast._zcode_choose(catalog, opts, model, effort, "中文测试")
+        catalog["available"][1]["providerLabel"] = "平台甲"
+        with self.assertRaisesRegex(cast.Fail, "平台重名"):
+            cast._zcode_choose(catalog, {"provider": "平台甲"}, "auto", "", "")
+
+    def test_zcode_preview_and_scene_overrides(self):
+        events, _ = self.prepare_zcode()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cast.set_scene(["ask", "--for", "zcode", "--provider", "平台甲", "--model", "long"])
+            cast.models(["zcode", "--cwd", str(self.home), "--scene", "ask", "--provider", "平台乙",
+                         "--model", "auto", "--task", "分析截图"])
+        self.assertIn("[选模预览] 平台乙 → shared", out.getvalue())
+        self.assertIn("图片输入", out.getvalue())
+        self.assertEqual(events.read_text().splitlines(), ["session/create"])
+        self.assertEqual(cast.how(cast.load(), cast.scene_of("ask"), "zcode")[:2], ("平台甲", "long"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            cast.set_scene(["ask", "--for", "zcode", "--provider", "default", "--model", "default"])
+        self.assertEqual(cast.load()["scenes"], {})
+        with self.assertRaisesRegex(cast.Fail, "只适用于 ZCode"):
+            cast.models(["kimi", "--provider", "平台甲"])
+        with self.assertRaisesRegex(cast.Fail, "只适用于 ZCode"):
+            cast.set_scene(["ask", "--for", "kimi", "--provider", "平台甲"])
+
+    def test_zcode_run_automatic_and_manual_resume(self):
+        events, _ = self.prepare_zcode()
+        workspace = self.home / "只读项目"
+        workspace.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as progress:
+            cast.run(["ask", str(workspace), "中文测试，分析截图", "--to", "zcode", "--model", "auto"])
+            cast.run(["ask", str(workspace), "中文测试", "--resume", "zcode:sess_z",
+                      "--provider", "平台乙", "--model", "shared", "--effort", "high"])
+        self.assertEqual(out.getvalue().count("本轮回执"), 2)
+        self.assertNotIn("旧回复", out.getvalue())
+        self.assertNotIn("内部内容", out.getvalue())
+        self.assertIn("选模确认", progress.getvalue())
+        self.assertIn("本轮回复已核对 平台乙 → shared", progress.getvalue())
+        self.assertIn("session/resume", events.read_text().splitlines())
+        self.assertIn("session/setMode", events.read_text().splitlines())
+        self.assertEqual(events.read_text().splitlines().count("session/send"), 2)
+        self.assertNotIn("task", self.config.read_text(encoding="utf-8"))
+
+    def test_zcode_no_fallback_on_ambiguity_switch_failure_or_stale_reply(self):
+        events, _ = self.prepare_zcode()
+        with tempfile.TemporaryFile("w+", encoding="utf-8") as log, contextlib.redirect_stderr(io.StringIO()):
+            for fault, provider, reason in [("", "", "模型重名"), ("switch", "b", "未确认指定"),
+                                            ("reply", "b", "未采纳"), ("stale", "b", "新回复")]:
+                with self.subTest(fault=fault), self.assertRaisesRegex(cast.Fail, reason):
+                    os.environ["CAST_TEST_REJECT"] = fault
+                    cast.call(cast.load(), "zcode", cast.scene_of("ask"), str(self.home), "中文测试", False, None,
+                              log, {"model": "shared", "provider": provider}, me="codex")
+        self.assertEqual(events.read_text().splitlines().count("session/setModel"), 3)
+        self.assertEqual(events.read_text().splitlines().count("session/send"), 2)
+
+    def test_zcode_work_does_not_grant_extra_permissions(self):
+        self.prepare_zcode()
+        os.environ["CAST_TEST_REJECT"] = "permission"
+        with tempfile.TemporaryFile("w+", encoding="utf-8") as log, contextlib.redirect_stderr(io.StringIO()):
+            result = cast.call(cast.load(), "zcode", cast.scene_of("work"), str(self.home), "中文测试", True, None,
+                               log, {"provider": "b", "model": "shared"})
+        self.assertIn("额外授权", result["problems"][0])
 
     def test_acp_preview_does_not_send_prompt_or_apply_requests(self):
         assistant = self.home / "assistant.py"

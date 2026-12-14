@@ -5,12 +5,15 @@
   cast.py test [成员...] [--me <成员>]         试跑：检查能不能回答、能不能改文件，并给出引导
   cast.py show [--me <成员>]                   查看可用助手、默认场景安排和引导要点
   cast.py reset                               清空配置和运行记录，重新开始
-  cast.py set <场景> [--first <成员>] [--order a,b,c] [--for <成员> [--model M] [--effort E]]
-  cast.py models <成员> [--scene 场景] [--cwd 目录]  查看平台、模型、推理深度和已知能力，不发送任务
+  cast.py set <场景> [--first <成员>] [--order a,b,c] [--for <成员> [--provider P] [--model M] [--effort E]]
+  cast.py models <成员> [--scene 场景] [--cwd 目录] [--provider P] [--model M] [--effort E] [--task 任务摘要]
   cast.py member <名字> <接入方式> <启动命令...>  手动添加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
-          [--model M] [--effort E] [--env-file F]（启动命令自带同名参数时，前面加 -- 隔开）
+          [--provider P] [--model M] [--effort E] [--env-file F]（启动命令自带同名参数时，前面加 -- 隔开）
   cast.py run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <成员>] [--resume <会话 ID>]
-          [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]
+          [--diff <基线|HEAD>] [--provider P] [--model M] [--effort E] [--allow-dirty] [--force]
+
+ZCode 用 --provider 平台名或ID --model 模型ID 指定组合，--model auto 按任务选模，可限定平台。
+models 只查询，不发送任务。ZCode 可用 --task 任务摘要 预览选模结果。
 
 run 先打印对方的最终回答，再打印后续处理提示，最后一行是会话 ID；进度写进日志文件，路径输出到标准错误。
 退出码：0 完成；1 调用参数有误，或被护栏拦下（目录不干净、轮数用完）；2 没拿到回答，或该成员刚失败过、未通过测试；
@@ -76,6 +79,8 @@ class MemberConfig(TypedDict, total=False):
     label: str
     short: str
     login: list[str]
+    provider: str
+    task: str
     model: str
     effort: str
     env_file: str
@@ -133,7 +138,7 @@ class CallResult(TypedDict, total=False):
     current: dict[str, Any]
 
 
-VERSION = "0.1.0+wenxu.2"
+VERSION = "0.1.0+wenxu.3"
 HERE = os.path.dirname(os.path.realpath(__file__))
 CONFIG = os.environ.get("AGENT_CAST_CONFIG") or os.path.expanduser("~/.config/agent-cast/config.json")
 MARK = "AGENT_CAST_ACTIVE"  # set for every dispatched agent, so one that finds this skill can't dispatch again
@@ -654,14 +659,18 @@ def order_of(config: Config, scene: SceneSpec) -> list[str]:
     return [n for n in names if n in config["members"] and usable(config, n, scene)]
 
 
-def how(config: Config, scene: SceneSpec, name: str, once: Optional[dict[str, str]] = None) -> tuple[str, str, bool]:
-    """The model and depth a member uses in a scene, and whether the depth is the user's own firm choice.
-    `once` is what the user asked for this single run (`run --model/--effort`): it wins, and nothing saves it."""
-    own = ((config["scenes"].get(scene["id"]) or {}).get("set") or {}).get(name) or {}
+def how(config: Config, scene: Optional[SceneSpec], name: str,
+        once: Optional[dict[str, str]] = None) -> tuple[str, str, str, bool]:
+    """单次参数优先于场景设置和成员默认。只有场景建议的推理深度可以放宽。"""
+    own = config["scenes"].get(scene["id"], {}).get("set", {}).get(name, {}) if scene else {}
     member = config["members"][name]
     once = once or {}
+    provider = once.get("provider") or own.get("provider") or member.get("provider") or ""
+    model = once.get("model") or own.get("model") or member.get("model") or ""
     effort = once.get("effort") or own.get("effort") or member.get("effort") or ""
-    return once.get("model") or own.get("model") or member.get("model") or "", effort or scene["effort"], bool(effort)
+    if provider and member["kind"] != "zcode":
+        raise Fail("--provider 只适用于 ZCode 成员。", 1)
+    return provider, model, effort or (scene["effort"] if scene else ""), bool(effort)
 
 
 # ---------- what the folder looked like ----------
@@ -1314,6 +1323,196 @@ def call_agy(
     return {"answer": str(data["response"]), "session": str(data.get("conversation_id") or resume or ""), "problems": []}
 
 
+def _zcode_choose(catalog: dict[str, Any], member: MemberConfig, model: str, effort: str,
+                  prompt: str) -> tuple[dict[str, Any], str]:
+    """从当前会话实际可选的组合中选择。只按任务正文推断需求，避免把附带的差异当指令。"""
+    current = catalog.get("current") or {}
+
+    def formats(row: dict[str, Any]) -> dict[str, bool]:
+        return (row.get("properties") or {}).get("inputFormat") or {}
+
+    rows = [r for r in catalog.get("available") or [] if isinstance(r, dict)
+            and (r.get("ref") or {}).get("providerId") and r["ref"].get("modelId")
+            and r.get("enabled") is not False and formats(r).get("supportsText") is not False]
+    if not rows:
+        raise Fail("ZCode 未返回可用的平台和模型，请检查平台配置和登录状态。", 1)
+
+    def match(value: str, key: str, label: str) -> list[dict[str, Any]]:
+        exact = [r for r in rows if r["ref"][key] == value]
+        return exact or [r for r in rows if value.casefold() in
+                         (r["ref"][key].casefold(), str(r.get(label) or "").casefold())]
+
+    provider = member.get("provider", "")
+    if provider:
+        rows = match(provider, "providerId", "providerLabel")
+        if not rows:
+            raise Fail(f"ZCode 平台「{_label(provider)}」不可用，请用 models 查看平台。", 1)
+        if len({r["ref"]["providerId"] for r in rows}) > 1:
+            ids = dict.fromkeys(_label(r["ref"]["providerId"]) for r in rows)
+            raise Fail(f"平台重名，请用 --provider 指定平台 ID（{'、'.join(ids)}）。", 1)
+    auto = not model or model == "auto"
+    if not auto:
+        rows = match(model, "modelId", "label")
+        if not rows:
+            raise Fail(f"当前可选范围内没有模型「{_label(model)}」，未发送任务。", 1)
+        if len(rows) > 1:
+            names = dict.fromkeys(_label(r.get("providerLabel") or r["ref"]["providerId"]) for r in rows)
+            raise Fail(f"模型重名，请指定 --provider 和准确的模型 ID。候选平台有{'、'.join(names)}。", 1)
+
+    def levels(row: dict[str, Any]) -> list[str]:
+        return [v["value"] for v in (row.get("reasoning") or {}).get("levels") or [] if v.get("value")]
+
+    def is_current(row: dict[str, Any]) -> bool:
+        return all(row["ref"][key] == current.get(key) for key in ("providerId", "modelId"))
+
+    if effort and member.get("firm"):
+        rows = [r for r in rows if effort in levels(r)]
+        if not rows:
+            raise Fail(f"指定范围内没有支持深度 {_label(effort)} 的模型，未发送任务。", 1)
+
+    task = member.get("task", "") if auto else ""
+    reasons = ["自动选择" if auto else "指定模型"]
+    if provider:
+        reasons.append("限定平台")
+    media = (
+        ("Image", r"图片|图像|截图|照片|screenshot|image", "图片"),
+        ("Pdf", "pdf", "PDF"),
+        ("Video", "视频|video", "视频"),
+        ("Audio", "音频|录音|audio", "音频"),
+    )
+    action = r"(?:分析|查看|识别|读取|阅读|解读|对比|检查|理解|提取|根据|参照|analy[sz]e|read|inspect)"
+    for kind, pattern, title in media:
+        if re.search(rf"{action}\s*(?:这份|这张|两张|附件中?的?|the )?(?:{pattern})", task, re.I):
+            rows = [r for r in rows if formats(r).get("supports" + kind) is True]
+            if not rows:
+                raise Fail(f"指定范围内没有确认支持{title}输入的模型，未发送任务。", 1)
+            reasons.append(f"{title}输入")
+
+    long_input = bool(re.search(r"长文|长上下文|全仓|整个仓库|大型改动|海量|long context", task, re.I))
+    long_output = bool(re.search(r"详细报告|完整报告|长篇|大段代码|详细文档|full report", task, re.I))
+    target = effort or ("high" if re.search(r"复杂|架构|推理|根因|深度分析|architecture|root cause", task, re.I) else "")
+    if long_input:
+        reasons.append("优先大上下文")
+    if long_output:
+        reasons.append("优先长输出")
+    if target:
+        reasons.append(("要求" if member.get("firm") else "优先") + f"深度 {_label(target)}")
+
+    # 用输入字节数作保守的容量比较，不声称知道各家分词结果或会话剩余额度。
+    size = len((prompt or task).encode("utf-8"))
+
+    def rank(row: dict[str, Any]) -> tuple:
+        window = row.get("contextWindow") or 0
+        output = row.get("maxOutputTokens") or 0
+        choices = levels(row)
+        depth = 2 if target in choices else int(target == "high" and any(v in choices for v in ("max", "xhigh", "enabled")))
+        return (window >= size, window if long_input or window < size else 0, output if long_output else 0,
+                depth, is_current(row), window, output)
+
+    row = max(rows, key=rank)
+    reasoning = row.get("reasoning") or {}
+    options = dict(current.get("options") or {}) if is_current(row) else {}
+    depth = target if target in levels(row) else options.get("reasoningLevel") or reasoning.get("defaultLevel")
+    if depth:
+        options["reasoningLevel"] = depth
+    selected = {key: row["ref"][key] for key in ("providerId", "modelId")}
+    if options:
+        selected["options"] = options
+    name = _label(row.get("providerLabel")) or _label(selected["providerId"])
+    detail = f"{name} → {_label(selected['modelId'])} | 深度 {_label(depth) or '随客户端'}"
+    inputs = [title for kind, _, title in media if formats(row).get("supports" + kind) is True]
+    detail += _limits(row.get("contextWindow"), row.get("maxOutputTokens"), inputs, levels(row))
+    if auto:
+        if is_current(row):
+            reasons.append("沿用当前组合")
+        elif not (target or long_input or long_output):
+            reasons.append("参考上下文和输出容量")
+    return selected, detail + "（" + "，".join(reasons) + "）"
+
+
+def _zcode_session(member: MemberConfig, env: dict[str, str], model: str, effort: str, folder: str,
+                   prompt: Optional[str], write: bool, resume: Optional[str], log: TextIO, deadline: float) -> CallResult:
+    """ZCode 的 -p 不接受模型参数。通过同一个会话完成查询、选择、核对和派发。"""
+    session = ""
+    status = ""
+    problems: list[str] = []
+
+    def incoming(message: dict[str, Any], send: Callable) -> None:
+        nonlocal status
+        method, params = message["method"], message.get("params") or {}
+        if method == "state.updated" and session and params.get("sessionId") == session:
+            if params.get("reason") in ("prompt_completed", "prompt_failed", "prompt_cancelled"):
+                status = params["reason"]
+        if "id" in message:
+            if method == "session/requestRuntimePreferences":
+                send({"id": message["id"], "result": {"nativeSearchEnhancementsEnabled": False}})
+            elif method == "session/readReplyLanguage":
+                send({"id": message["id"], "result": {"language": None}})
+            else:
+                # 不代替用户授权，也不提供宿主的认证信息。
+                if method in ("interaction/requestPermission", "interaction/requestUserInput") and not problems:
+                    problems.append("ZCode 请求额外授权或用户输入，未自动同意，请核实未完成的操作")
+                send({"id": message["id"], "error": {"code": -32601, "message": "客户端不支持此请求"}})
+
+    def confirmed(actual: dict[str, Any]) -> bool:
+        return all(actual.get(key) == selected[key] for key in ("providerId", "modelId"))
+
+    cmd = [*member["cmd"], "app-server", "--stdio"]
+    with _stdio_rpc(cmd, env, folder, log, deadline, incoming, zcode=True) as (request, receive):
+        workspace = {"workspacePath": folder, "workspaceKey": folder}
+        mode = "edit" if write else "plan"
+        if resume:
+            opened = request("session/resume", {"workspace": workspace, "sessionId": resume})
+        else:
+            opened = request("session/create", {"workspace": workspace, "mode": mode,
+                                                 "persistence": "deferred", "titleGenerationEnabled": False})
+        session = (opened.get("session") or {}).get("sessionId")
+        if not session or (resume and session != resume):
+            raise Fail("ZCode 未确认目标会话，未发送任务。", 1)
+        catalog = (opened.get("settings") or {}).get("model") or {}
+        selected, detail = _zcode_choose(catalog, member, model, effort, prompt or "")
+        if prompt is None:
+            print(f"[选模预览] {detail}。未切换模型，未发送任务。")
+            return {"answer": "", "session": session, "current": selected}
+        if resume:
+            # 同一会话可能从派活切换到只读复核，按本轮场景重新设置模式。
+            request("session/setMode", {"sessionId": session, "mode": mode})
+        changed = request("session/setModel", {"sessionId": session, "model": selected,
+                                               "persistAsWorkspaceLastUsed": False})
+        actual = (changed.get("settings") or {}).get("model", {}).get("current") or {}
+        desired = selected.get("options", {}).get("reasoningLevel")
+        if (not confirmed(actual) or (desired and (actual.get("options") or {}).get("reasoningLevel") != desired)
+                or (changed.get("session") or {}).get("sessionId") != session):
+            raise Fail("ZCode 未确认指定的平台、模型或深度，未发送任务。", 1)
+        say(f"[选模确认] {detail}")
+        previous = {m["info"].get("messageId") for m in opened.get("messages") or [] if m.get("info")}
+        status = ""
+        sent = request("session/send", {"sessionId": session, "modelSelection": actual, "content": prompt})
+        if not sent.get("accepted") or sent.get("sessionId") != session:
+            raise Fail("ZCode 未确认接收任务，请核对该会话状态。")
+        while not status:
+            receive()
+        if status != "prompt_completed":
+            raise Fail("ZCode 本轮任务失败或已取消，请检查该平台的授权、额度和会话状态。")
+        result = request("session/read", {"sessionId": session})
+        for message in reversed(result.get("messages") or []):
+            info = message.get("info") or {}
+            if info.get("role") != "assistant" or not info.get("messageId") or info["messageId"] in previous:
+                continue
+            if info.get("sessionId") != session or not confirmed(info.get("model") or {}):
+                raise Fail("ZCode 本轮回复的平台或模型与派发选择不一致或无法核实，未采纳回复。")
+            if info.get("error"):
+                raise Fail("ZCode 本轮模型返回错误，请检查该平台的授权和额度。")
+            answer = "".join(part.get("text", "") for part in message.get("parts") or [] if part.get("type") == "text")
+            if not answer.strip():
+                break
+            say(f"[运行回报] {member.get('report_for', 'zcode')} | 本轮回复已核对 {detail.split(' | ')[0]}")
+            if info.get("finish") not in (None, "stop", "end_turn"):
+                problems.append("ZCode 本轮可能未正常答完")
+            return {"answer": answer.strip(), "session": session, "current": actual, "problems": problems}
+        raise Fail("ZCode 未返回本轮的新回复。")
+
+
 def call_zcode(
     member: MemberConfig,
     model: str,
@@ -1325,16 +1524,14 @@ def call_zcode(
     log: TextIO,
     deadline: float,
 ) -> CallResult:
-    """ZCode (智谱) has no ACP; its CLI answers one prompt headless and prints JSON."""
-    if model:
-        raise Fail("ZCode 的模型在它自己的设置里选（ZCode 应用里，或它的 provider_config.json），这里不能指定。", 1)
-    if effort:
-        log.write(f"[深度] ZCode 不能按次指定深度，按它自己的设置跑（要的是 {effort}）\n")
+    """有选模需求时使用会话接口，其余调用保持原来的单次命令行为。"""
     env = environment(member)
     # The CLI bundled in the desktop app looks for its built-in provider list beside itself and does not find it there.
     builtin = os.path.join(os.path.dirname(os.path.realpath(member["cmd"][0])), "..", "config", "provider", "zcode-builtin.json")
     if "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE" not in env and os.path.isfile(builtin):
         env["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"] = os.path.realpath(builtin)
+    if prompt is None or model or member.get("provider") or (effort and member.get("firm")):
+        return _zcode_session(member, env, model, effort, folder, prompt, write, resume, log, deadline)
     cli_prompt, temp_prompt = _prepare_cli_prompt(prompt or "", member["cmd"])
     try:
         args = member["cmd"] + ["-p", cli_prompt, "--cwd", folder, "--json"] + (["--resume", resume] if resume else [])
@@ -1400,26 +1597,18 @@ def call_openclaw(
     return {"answer": str(data["final"]), "session": "", "problems": []}
 
 
-def call_acp(
-    member: MemberConfig,
-    model: str,
-    effort: str,
-    folder: str,
-    prompt: Optional[str],
-    write: bool,
-    resume: Optional[str],
-    log: TextIO,
-    deadline: float,
-) -> CallResult:
-    """A minimal Agent Client Protocol client: one session, one prompt, then the agent is shut down."""
+@contextlib.contextmanager
+def _stdio_rpc(cmd: list[str], env: dict[str, str], folder: str, log: TextIO, deadline: float,
+               incoming: Callable, *, zcode: bool = False) -> Iterator[tuple[Callable, Callable]]:
+    """复用两个会话协议的进程、逐行收发和超时控制。通知、授权和错误处理由各协议区分。"""
     start = log.tell()
     proc = subprocess.Popen(
-        _normalize_launch_cmd(member["cmd"]),
+        _normalize_launch_cmd(cmd),
         cwd=folder,
-        env=environment(member),
+        env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=log,
+        stderr=subprocess.DEVNULL if zcode else log,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -1439,9 +1628,11 @@ def call_acp(
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
-    state: dict[str, Any] = {"id": 0, "parts": [""], "mute": False, "running": False}
+    serial = 0
 
     def exited_error() -> Fail:
+        if zcode:
+            return Fail("ZCode 会话中途退出，请检查客户端是否支持 app-server --stdio 以及平台配置。")
         tail = _log_tail(log, start)
         if tail and AUTH_ERROR_RE.search(tail):
             return Fail("它还没登录，请用户自己在终端里登录一次：" + tail)
@@ -1450,12 +1641,80 @@ def call_acp(
     def send(message: dict[str, Any]) -> None:
         assert proc.stdin is not None
         try:
-            proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n")
+            proc.stdin.write(json.dumps(message if zcode else {"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n")
             proc.stdin.flush()
         except OSError:
             raise exited_error()
 
-    def incoming(message: dict[str, Any]) -> None:
+    def receive() -> dict[str, Any]:
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise Fail("超过时限没答完，已停下")
+            try:
+                line = inbox.get(timeout=min(5, remaining))
+            except queue.Empty:
+                continue
+            if line is None:
+                raise exited_error()
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict):
+                if "method" in message:
+                    incoming(message, send)
+                return message
+
+    def request(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        nonlocal serial
+        serial += 1
+        send({"id": serial, "method": method, "params": params})
+        while True:
+            message = receive()
+            if message.get("id") == serial and "method" not in message:
+                if "error" in message:
+                    error = message["error"]
+                    if zcode:
+                        # 服务端错误可能包含请求内容或认证配置，不回显原文。
+                        raise Fail(f"ZCode 拒绝了 {method}，请检查客户端版本、平台和模型设置。")
+                    err_text = _format_acp_error(error)
+                    needs_login = (isinstance(error, dict) and error.get("code") == -32000) or bool(AUTH_ERROR_RE.search(err_text))
+                    raise Fail(
+                        ("它还没登录，请用户自己在终端里登录一次：" if needs_login else f"{method} 被拒绝：")
+                        + err_text[:400]
+                    )
+                return message.get("result") or {}
+
+    try:
+        yield request, receive
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        if zcode:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(2)
+        _terminate_process(proc)
+        reader.join(timeout=1)
+
+
+def call_acp(
+    member: MemberConfig,
+    model: str,
+    effort: str,
+    folder: str,
+    prompt: Optional[str],
+    write: bool,
+    resume: Optional[str],
+    log: TextIO,
+    deadline: float,
+) -> CallResult:
+    """A minimal Agent Client Protocol client: one session, one prompt, then the agent is shut down."""
+    state: dict[str, Any] = {"parts": [""], "mute": False, "running": False}
+
+    def incoming(message: dict[str, Any], send: Callable) -> None:
         method, params = message.get("method"), message.get("params") or {}
         if method == "session/update" and not state["mute"]:
             update = params.get("update") or {}
@@ -1482,43 +1741,13 @@ def call_acp(
         elif method and "id" in message:
             send({"id": message["id"], "error": {"code": -32601, "message": "not offered by this client"}})
 
-    def request(method: str, params: dict[str, Any]) -> dict[str, Any]:
-        state["id"] += 1
-        send({"id": state["id"], "method": method, "params": params})
-        while True:
-            if time.time() > deadline:
-                raise Fail("超过时限没答完，已停下")
-            try:
-                line = inbox.get(timeout=5)
-            except queue.Empty:
-                continue
-            if line is None:
-                raise exited_error()
-            try:
-                message = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(message, dict):
-                continue
-            if message.get("id") == state["id"] and "method" not in message:
-                if "error" in message:
-                    error = message["error"]
-                    err_text = _format_acp_error(error)
-                    needs_login = (isinstance(error, dict) and error.get("code") == -32000) or bool(AUTH_ERROR_RE.search(err_text))
-                    raise Fail(
-                        ("它还没登录，请用户自己在终端里登录一次：" if needs_login else f"{method} 被拒绝：")
-                        + err_text[:400]
-                    )
-                return message.get("result") or {}
-            incoming(message)
-
     def choices(option: dict[str, Any]) -> list[dict[str, Any]]:
         flat: list[dict[str, Any]] = []
         for item in option.get("options") or []:
             flat += item.get("options") or [item]
         return flat
 
-    try:
+    with _stdio_rpc(member["cmd"], environment(member), folder, log, deadline, incoming) as (request, _):
         hello = request(
             "initialize",
             {
@@ -1632,13 +1861,6 @@ def call_acp(
             "info": info,
             "current": current,
         }
-    finally:
-        try:
-            proc.stdin.close()
-        except OSError:
-            pass
-        _terminate_process(proc)
-        reader.join(timeout=1)
 
 
 Caller = Callable[[MemberConfig, str, str, str, Optional[str], bool, Optional[str], TextIO, float], CallResult]
@@ -1676,10 +1898,12 @@ def call(
     me: Optional[str] = None,
 ) -> CallResult:
     member = config["members"][name]
-    model, effort, firm = how(config, scene, name, once) if scene else (member.get("model") or "", member.get("effort") or "", True)
+    provider, model, effort, firm = how(config, scene, name, once)
     resolved_member: MemberConfig = dict(
         member, cmd=[newest(member["cmd"][0]) or member["cmd"][0]] + member["cmd"][1:], firm=firm
     )  # type: ignore[assignment]
+    if member["kind"] == "zcode":
+        resolved_member.update(provider=provider, task=(once or {}).get("task", ""))
     if name != me:
         resolved_member["report_for"] = name
         if member["kind"] != "acp":
@@ -1700,7 +1924,7 @@ def call(
         result = CALL[resolved_member["kind"]](
             resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0
         )
-        if name != me and member["kind"] == "zcode" and result.get("session"):
+        if name != me and member["kind"] == "zcode" and result.get("session") and not result.get("current"):
             for line in _model_details(resolved_member, model, effort, folder, result["session"], after=True):
                 say(f"[运行回报] {name} | {line}")
         return result
@@ -1726,6 +1950,8 @@ def options(args: list[str], *names: str) -> dict[str, str]:
             at = head.index(name)
             if at + 1 >= stop:
                 raise Fail(f"{name} 后面要跟一个值", 1)
+            if name in ("--provider", "--model") and (not args[at + 1].strip() or args[at + 1].startswith("--")):
+                raise Fail(f"{name} 后面要跟一个有效的值", 1)
             found[name.lstrip("-").replace("-", "_")] = args[at + 1]
             del args[at : at + 2]
             stop -= 2
@@ -1938,6 +2164,8 @@ def show(args: list[str]) -> None:
     print("- 用户同时点两个模型：同一个任务各派一次、并行运行（各带 --to <成员>），两份都回来再对照核实；派活要给每个模型单独的目录。")
     print("- 改安排：以后优先找某个成员 set <场景> --first 成员；只保留指定成员 set <场景> --order 成员1,成员2；指定模型和深度 set <场景> --for <成员> --model M --effort E；写 default 恢复默认。")
     print("- 用户说“这次”“这一回”，只管这一次：run 时加 --to <成员> --model M --effort E，不会记下来。说“以后”才用 set。")
+    if any(m["kind"] == "zcode" for m in config["members"].values()):
+        print("- ZCode 用 --provider 平台 --model 型号，或 --model auto 按任务选择。可只指定平台。")
     print("- 派给其他成员前，先用 models <成员> --scene <场景> 核对平台、模型和任务所需能力。候选清单不能证明实际选用或账号可用。")
 
 
@@ -1945,32 +2173,40 @@ def scene_line(config: Config, scene: SceneSpec, me: Optional[str] = None) -> st
     order = [n for n in order_of(config, scene) if n != me] or order_of(config, scene)
     if not order:
         return "  现在没有能用的成员。"
-    ways = {
-        n: "由 ZCode 选择模型和深度" if config["members"][n]["kind"] == "zcode" else ("用它自己的默认模型" if not model else f"请求 {model}")
-        + (
-            "（深度在模型名里）"
-            if re.search(r"-(low|medium|high|xhigh|max)$", model)
-            else f"、{'请求' if firm else '建议'}深度 {effort}"
-            if effort
-            else "、深度也用它自己的默认"
-        )
-        for n in order
-        for model, effort, firm in [how(config, scene, n)]
-    }
+    ways = {}
+    for name in order:
+        provider, model, effort, firm = how(config, scene, name)
+        zcode = config["members"][name]["kind"] == "zcode"
+        if zcode and not (provider or model or firm):
+            ways[name] = "沿用 ZCode 客户端设置"
+            continue
+        way = f"平台 {_label(provider)}，" if provider else ""
+        if zcode and model in ("auto", ""):
+            way += "按任务选模"
+        else:
+            way += f"请求 {_label(model)}" if model else "用它自己的默认模型"
+        if not zcode and re.search(r"-(low|medium|high|xhigh|max)$", model):
+            way += "（深度在模型名里）"
+        elif effort:
+            way += f"、{'请求' if firm else '建议'}深度 {effort}"
+        else:
+            way += "、深度也用它自己的默认"
+        ways[name] = way
     same = len(set(ways.values())) == 1
     return f"  找谁：{' → '.join(order)}。" + ("都" + ways[order[0]] if same else "；".join(f"{n} {way}" for n, way in ways.items()))
 
 
 def set_scene(args: list[str]) -> None:
-    extra = options(args, "--first", "--order", "--for", "--model", "--effort")
+    extra = options(args, "--first", "--order", "--for", "--provider", "--model", "--effort")
     if len(args) != 1 or not extra:
         raise Fail(
-            "用法：set <场景> [--first 成员] [--order 成员1,成员2] [--for <成员> [--model M] [--effort E]]。"
+            "用法：set <场景> [--first 成员] [--order 成员1,成员2] [--for <成员> [--provider P] [--model M] [--effort E]]。"
             "--first 把这个成员排到最前、其余照旧；--order 只保留写到的成员；写 default 恢复默认。",
             1,
         )
-    if "for" in extra and not ("model" in extra or "effort" in extra):
-        raise Fail("--for <成员> 后面需要至少配一个 --model M 或 --effort E（写 default 恢复默认）。", 1)
+    settings = ("provider", "model", "effort")
+    if "for" in extra and not any(key in extra for key in settings):
+        raise Fail("--for <成员> 需要配合 --provider、--model 或 --effort 使用（写 default 恢复默认）。", 1)
     scene = scene_of(args[0])
     with state_lock():
         config = load()
@@ -1991,13 +2227,15 @@ def set_scene(args: list[str]) -> None:
                 entry.pop("order", None)
             else:
                 entry["order"] = [extra["first"]] + [n for n in order_of(config, scene) if n != extra["first"]]
-        if "model" in extra or "effort" in extra:
+        if any(key in extra for key in settings):
             if "for" not in extra:
-                raise Fail("--model 和 --effort 要跟 --for <成员> 一起用：模型名是各家自己的。", 1)
+                raise Fail("请用 --for <成员> 指定要设置的助手。", 1)
+            if "provider" in extra and config["members"].get(extra["for"], {}).get("kind") != "zcode":
+                raise Fail("--provider 只适用于 ZCode 成员。", 1)
             if "effort" in extra and extra["effort"] != "default" and extra["effort"] not in VALID_EFFORTS:
                 raise Fail(f"推理深度 {extra['effort']!r} 非法，可选：{'、'.join(e for e in VALID_EFFORTS if e)} 或 default", 1)
             own = entry.setdefault("set", {}).setdefault(extra["for"], {})
-            for key in ("model", "effort"):
+            for key in settings:
                 if key in extra:
                     if extra[key] == "default":
                         own.pop(key, None)
@@ -2030,10 +2268,10 @@ def reset(args: list[str]) -> None:
 
 
 def models(args: list[str]) -> None:
-    extra = options(args, "--scene", "--cwd", "--model", "--effort")
+    extra = options(args, "--scene", "--cwd", "--provider", "--model", "--effort", "--task")
     config = load()
     if len(args) != 1 or args[0] not in config["members"]:
-        raise Fail(f"用法：models <成员> [--scene 场景] [--cwd 目录] [--model M] [--effort E]，现有：{'、'.join(config['members'])}", 1)
+        raise Fail("用法：models <成员> [--scene 场景] [--cwd 目录] [--provider P] [--model M] [--effort E] [--task 摘要]", 1)
     name = args[0]
     member = config["members"][name].copy()
     program = newest(member["cmd"][0]) or member["cmd"][0]
@@ -2045,12 +2283,9 @@ def models(args: list[str]) -> None:
     if "effort" in extra and extra["effort"] not in VALID_EFFORTS:
         raise Fail("推理深度无效", 1)
     scene = scene_of(extra["scene"]) if "scene" in extra else None
-    if scene:
-        model, effort, firm = how(config, scene, name, extra)
-    else:
-        model = extra.get("model") or member.get("model", "")
-        effort = extra.get("effort") or member.get("effort", "")
-        firm = bool(effort)
+    provider, model, effort, firm = how(config, scene, name, extra)
+    if "task" in extra and member["kind"] != "zcode":
+        raise Fail("--task 仅用于预览 ZCode 选模。", 1)
     member["firm"] = firm
     if member["kind"] != "zcode" and (model or effort):
         print(f"请求模型 {_label(model) or '随客户端'} | {'指定' if firm else '建议'}深度 {_label(effort) or '随客户端'}")
@@ -2061,7 +2296,14 @@ def models(args: list[str]) -> None:
         for line in _model_details(member, model, effort, folder):
             print(f"[模型详情] {name} | {line}")
     if member["kind"] == "zcode":
-        print("请在 ZCode 中选择平台、模型和推理深度。清单来自配置，未测试连通性。")
+        print("以上为配置清单，未测试连通性。可用 --provider 平台 --model 型号，也可用 --model auto。")
+        if provider or model or firm or "task" in extra:
+            member.update(provider=provider, task=extra.get("task", ""))
+            try:
+                with tempfile.TemporaryFile("w+", encoding="utf-8") as log:
+                    call_zcode(member, model, effort, folder, None, False, None, log, time.time() + 30)
+            except FileNotFoundError:
+                raise Fail(f"找不到 {name} 的程序，请重新运行 setup。", 1)
     elif member["kind"] == "agy":
         print("以下为可选模型，名称后缀包含推理深度。", flush=True)
         try:
@@ -2094,18 +2336,20 @@ def models(args: list[str]) -> None:
 
 
 def member(args: list[str]) -> None:
-    extra = options(args, "--model", "--effort", "--env-file")
+    extra = options(args, "--provider", "--model", "--effort", "--env-file")
     if "--" in args:
         sep = args.index("--")
         args = args[:sep] + args[sep + 1 :]
     if len(args) < 3 or args[1] not in CALL:
         raise Fail(
             "用法：member <名字> <codex|claude|agy|zcode|openclaw|acp> [--] <启动命令…> "
-            "[--model M] [--effort E] [--env-file F(每行 KEY=VALUE)]",
+            "[--provider P] [--model M] [--effort E] [--env-file F(每行 KEY=VALUE)]",
             1,
         )
     if not MEMBER_NAME_RE.fullmatch(args[0]) or args[0] in ("default", "none"):
         raise Fail(f"成员名 {args[0]!r} 非法（仅允许字母数字和 ._-，不能叫 default 或 none）", 1)
+    if "provider" in extra and args[1] != "zcode":
+        raise Fail("--provider 只适用于 ZCode 成员。", 1)
     if "effort" in extra and extra["effort"] not in VALID_EFFORTS:
         raise Fail(f"推理深度 {extra['effort']!r} 非法，可选：{'、'.join(e for e in VALID_EFFORTS if e)}", 1)
     if "env_file" in extra and not os.path.isfile(os.path.expanduser(extra["env_file"])):
@@ -2186,18 +2430,18 @@ def test(args: list[str]) -> None:
 
 def run(args: list[str]) -> None:
     switched = flags(args, "--allow-dirty", "--force")
-    extra = options(args, "--resume", "--to", "--me", "--diff", "--model", "--effort")
+    extra = options(args, "--resume", "--to", "--me", "--diff", "--provider", "--model", "--effort")
     if len(args) != 3 or not os.path.isdir(args[1]) or not args[2].strip():
         raise Fail(
             "用法：run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <你自己的成员名>] "
-            "[--resume <会话 ID>] [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]",
+            "[--resume <会话 ID>] [--diff <基线|HEAD>] [--provider P] [--model M] [--effort E] [--allow-dirty] [--force]",
             1,
         )
-    once = {key: extra[key] for key in ("model", "effort") if key in extra}
+    once = {key: extra[key] for key in ("provider", "model", "effort") if key in extra}
     if "effort" in once and (not once["effort"] or once["effort"] not in VALID_EFFORTS):
         raise Fail(f"推理深度 {once['effort']!r} 非法，可选：{'、'.join(e for e in VALID_EFFORTS if e)}", 1)
-    if "model" in once and not (extra.get("to") or extra.get("resume")):
-        raise Fail("--model 要跟 --to <成员> 一起用：模型名是各家自己的。", 1)
+    if ("model" in once or "provider" in once) and not (extra.get("to") or extra.get("resume")):
+        raise Fail("--provider 和 --model 需要明确指定目标成员。", 1)
     config = load()
     scene, folder = scene_of(args[0]), os.path.realpath(args[1])
     me = detect_me(config, extra.get("me"))
@@ -2232,6 +2476,10 @@ def run(args: list[str]) -> None:
         raise Fail(f"场景 {scene['id']} 现在没有能用的成员：先跑 setup 和 test。", 4)
     if name not in config["members"]:
         raise Fail(f"没有 {name} 这个成员，现有：{'、'.join(config['members'])}", 1)
+    if config["members"][name]["kind"] == "zcode":
+        once["task"] = task
+    elif "provider" in once:
+        raise Fail("--provider 只适用于 ZCode 成员。", 1)
     if name == me:
         say("目前可用的只有你自己：它会另开一段全新对话来做，独立性不如换一个模型")
 
