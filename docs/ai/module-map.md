@@ -1,10 +1,11 @@
 # 模块/插件地图
 
-仓库顶层并非业务代码模块，而是「已托管插件 + 工具元数据」。下表列出当前托管对象。
+仓库托管插件与独立技能。下表列出当前托管对象。
 
 | 托管对象 | 职责 | 位置 | 入口 | 依赖 |
 | --- | --- | --- | --- | --- |
 | `ai-project-steward`（v0.1.0，Wenxu） | 项目文档维护、Archify 图表、并行分支交付、发布产物 | `ai-project-steward/` | `ai-project-steward/.codex-plugin/plugin.json` 与 `ai-project-steward/.zcode-plugin/plugin.json`（平台清单）；`ai-project-steward/skills/*/SKILL.md`（能力） | 无外部运行时依赖；内部含 Python 3 脚本 |
+| 独立技能 `agent-cast` | 调用本机编程助手出方案、评审、派活或问答，支持 ZCode 和 Kimi Code 双向协作 | `skills/agent-cast/` | `skills/agent-cast/SKILL.md` 与 `skills/agent-cast/cast.py` | Python 3.9+、Git、对应的 CLI，Windows 内置 ZCode 脚本还需 Node.js |
 
 ## 其他顶层目录
 
