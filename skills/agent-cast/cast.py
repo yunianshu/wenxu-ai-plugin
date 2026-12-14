@@ -6,7 +6,7 @@
   cast.py show [--me <成员>]                   查看可用助手、默认场景安排和引导要点
   cast.py reset                               清空配置和运行记录，重新开始
   cast.py set <场景> [--first <成员>] [--order a,b,c] [--for <成员> [--model M] [--effort E]]
-  cast.py models <成员>                        查看这个成员可选的模型和思考深度
+  cast.py models <成员> [--scene 场景] [--cwd 目录]  查看平台、模型、推理深度和已知能力，不发送任务
   cast.py member <名字> <接入方式> <启动命令...>  手动添加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
           [--model M] [--effort E] [--env-file F]（启动命令自带同名参数时，前面加 -- 隔开）
   cast.py run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <成员>] [--resume <会话 ID>]
@@ -34,11 +34,13 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Optional, TextIO, TypedDict
 
 try:
@@ -78,6 +80,7 @@ class MemberConfig(TypedDict, total=False):
     effort: str
     env_file: str
     firm: bool
+    report_for: str
 
 
 class TestResult(TypedDict, total=False):
@@ -127,9 +130,10 @@ class CallResult(TypedDict, total=False):
     session: str
     problems: list[str]
     info: dict[str, list[Any]]
+    current: dict[str, Any]
 
 
-VERSION = "0.1.0+wenxu.1"
+VERSION = "0.1.0+wenxu.2"
 HERE = os.path.dirname(os.path.realpath(__file__))
 CONFIG = os.environ.get("AGENT_CAST_CONFIG") or os.path.expanduser("~/.config/agent-cast/config.json")
 MARK = "AGENT_CAST_ACTIVE"  # set for every dispatched agent, so one that finds this skill can't dispatch again
@@ -748,6 +752,219 @@ def _strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
 
 
+# ---------- 派发前的模型信息，只读取目标成员的配置和会话元数据 ----------
+
+def _label(value: Any) -> str:
+    """限制外部配置进入终端的字段，排除地址、凭据和控制字符。"""
+    if not isinstance(value, str) or not re.fullmatch(r"[\w .+:/()\[\]（）-]{1,120}", value):
+        return ""
+    if re.search(r"://|(?:^|[/ :])(?:sk-|gh[pousr]_|bearer\s)|[a-zA-Z0-9_]{40,}", value, re.I):
+        return ""
+    return value.strip()
+
+
+def _settings(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+        if path.suffix == ".toml":
+            import tomllib
+            data = tomllib.loads(text)
+        else:
+            data = json.loads(text)
+        return data if isinstance(data, dict) else {}
+    except (ImportError, OSError, ValueError):
+        return {}
+
+
+def _limits(context: Any, output: Any = None, inputs: Any = None, levels: Any = None) -> str:
+    parts = []
+    for label, count in (("上下文", context), ("最大输出", output)):
+        if type(count) is int and count > 0:
+            parts.append(f"{label} {count:,} tokens")
+    for label, values in (("能力", inputs), ("可选深度", levels)):
+        if isinstance(values, list) and (items := list(filter(None, map(_label, values)))):
+            parts.append(f"{label} {'、'.join(items)}")
+    return "".join(f" | {part}" for part in parts)
+
+
+def _zcode_selection(base: Path, session: str) -> dict[str, Any]:
+    """只查指定会话的模型事件，不读消息，也不把最近一次会话当新任务的默认值。"""
+    db = base / "cli/db/db.sqlite"
+    if not session or not db.is_file():
+        return {}
+    try:
+        with contextlib.closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as conn:
+            row = conn.execute(
+                "SELECT data FROM session_entry WHERE session_id=? AND type='runtime/model_selection' "
+                "ORDER BY time_updated DESC LIMIT 1", (session,),
+            ).fetchone()
+        data = json.loads(row[0]) if row else {}
+        return data.get("modelSelection") or data
+    except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _zcode_models(member: MemberConfig, env: dict[str, str], session: str = "", *, listing: bool = True) -> list[str]:
+    base = Path(env.get("ZCODE_DATA_BASE_DIR") or Path.home()) / ".zcode"
+    personal = Path(env.get("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE") or base / "v2/provider_config.json")
+    config = _settings(personal).get("config") or {}
+    bundled = Path(member["cmd"][0]).resolve().parent.parent / "config/provider/zcode-builtin.json"
+    explicit = env.get("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE")
+    runtime = base / "v2/runtime/provider"
+    builtin = _settings(Path(explicit) if explicit else bundled).get("config") or {}
+    if not explicit and runtime.is_dir():
+        cached = list(runtime.glob("*/*/endpoint-*/zcode-builtin.json"))
+        if cached:
+            latest = max(cached, key=lambda path: (_version_key(path.parents[1].name), path.stat().st_mtime))
+            builtin = _settings(latest).get("config") or builtin
+    definitions = builtin.get("providerConfigRules") or {}
+    providers = {r["providerId"]: r for r in definitions.get("providerRules", [])}
+    templates = {r["templateId"]: r for r in definitions.get("templateRules", [])}
+    rules = {r["providerId"]: r for r in config.get("providerConfigRules", {}).get("providerRules", [])}
+    overrides = config.get("modelConfigRules", {})
+    builtin_models = builtin.get("modelConfigRules", {})
+    by_template = {(r["templateId"], r["modelId"]): r["config"] for r in builtin_models.get("templateModelRules", [])}
+    by_provider = {(r["providerId"], r["modelId"]): r["config"] for r in builtin_models.get("builtinProviderModelRules", [])}
+    custom = {(r["providerId"], r["modelId"]): r["config"] for key in ("providerModelRules", "manualProviderModelRules")
+              for r in overrides.get(key, []) if r.get("providerId") and r.get("modelId")}
+    selection = _zcode_selection(base, session) if session else config.get("defaultModelSelection") or {}
+    selected = selection.get("providerId"), selection.get("modelId")
+    effort = _label((selection.get("options") or {}).get("reasoningLevel") or selection.get("thoughtLevel"))
+    order = dict.fromkeys([*config.get("providerOrder", []), *rules, *(p for p, _ in custom), selected[0]])
+    rows = []
+    active = ""
+    for pid in order:
+        if not pid:
+            continue
+        rule = rules.get(pid, {})
+        registered = providers.get(pid, {})
+        template = rule.get("templateId")
+        defaults = (registered or templates.get(template, {})).get("config", {})
+        prefs = rule.get("config", {})
+        name = _label(rule.get("providerName") or registered.get("providerName") or template)
+        if not name:
+            name = (_label(pid) if not re.fullmatch(r"[a-f0-9-]{36}", pid, re.I) else "") or "未命名平台"
+        provider_off = rule.get("enabled") is False or prefs.get("enabled") is False or defaults.get("visibility") == "hidden"
+        ids = [*prefs.get("modelOrder", []), *prefs.get("personalModelIds", []), *defaults.get("builtinModelIds", [])]
+        ids.extend(m for p, m in custom if p == pid)
+        if selected[0] == pid:
+            ids.append(selected[1])
+        for mid in dict.fromkeys(ids):
+            if not _label(mid):
+                continue
+            # 同名模型在不同平台有各自的窗口、开关与能力，按平台和模型的组合合并。
+            layers = (by_template.get((template, mid), {}), by_provider.get((pid, mid), {}), custom.get((pid, mid), {}))
+            properties, specs = {}, {}
+            enabled = None
+            for layer in layers:
+                properties.update(layer.get("properties") or {})
+                specs.update(layer.get("optionSpecs") or {})
+                enabled = layer.get("enabled", enabled)
+            off = provider_off or enabled is False
+            status = "已停用" if off else "已启用" if enabled is True else "已配置"
+            formats = properties.get("inputFormat") or {}
+            inputs = [title for k, title in (("Text", "文本"), ("Image", "图片"), ("Video", "视频"), ("Audio", "音频"), ("Pdf", "PDF"))
+                      if formats.get("supports" + k) is True]
+            if properties.get("supportsNativeWebSearch") is True:
+                inputs.append("联网搜索")
+            detail = f"{name} → {_label(mid)}" + _limits(
+                properties.get("contextWindow"), (specs.get("maxOutputTokens") or {}).get("max"),
+                inputs, (specs.get("reasoningLevel") or {}).get("values"),
+            )
+            if selected == (pid, mid):
+                status += "，会话选用" if session else "，配置默认"
+                if session or not off:
+                    active = detail + f" | 深度 {effort or '未知'}"
+            rows.append(f"  {detail}（{status}）")
+    source = "会话记录" if session else "配置默认"
+    summary = f"{source} {active}" if active else "平台和模型未确认，按 ZCode 会话选择"
+    if listing:
+        return [summary, *(rows or ["  未读到平台配置，请在 ZCode 中核对。"])]
+    return [summary] if active else []
+
+
+def _model_details(
+    member: MemberConfig, model: str, effort: str, folder: str, session: str = "",
+    acp: Optional[dict[str, Any]] = None, *, after: bool = False,
+) -> list[str]:
+    """区分请求值、配置值和运行时证据，不向模型发送探测提示词。"""
+    kind = member["kind"]
+    try:
+        env = environment(member)
+        home = Path.home()
+        if kind == "zcode":
+            return _zcode_models(member, env, session, listing=not after)
+        source = "本次请求" if model else "配置预估"
+        provider = mode = limits = ""
+        if kind == "acp":
+            current = acp or {}
+            model, effort, mode = current.get("model"), current.get("effort"), current.get("mode")
+            source = "ACP 会话"
+            if member.get("report_for") == "kimi" or os.path.basename(member["cmd"][0]).lower().split(".")[0] == "kimi":
+                data = _settings(Path(env.get("KIMI_CODE_HOME") or home / ".kimi-code") / "config.toml")
+                entry = data.get("models", {}).get(model) or {}
+                provider = entry.get("provider")
+                limits = _limits(entry.get("max_context_size"), inputs=entry.get("capabilities"), levels=entry.get("support_efforts"))
+            if current.get("inputs"):
+                limits += " | ACP 输入 " + "、".join(current["inputs"])
+            if current.get("unconfirmed"):
+                limits += " | 客户端未回报切换结果，已请求 " + "、".join(current["unconfirmed"])
+        elif kind == "codex":
+            root = Path(env.get("CODEX_HOME") or home / ".codex")
+            data = _settings(root / "config.toml")
+            model = model or data.get("model")
+            effort = effort or data.get("model_reasoning_effort")
+            provider = data.get("model_provider")
+            if model:
+                cache = _settings(root / "models_cache.json")
+                entry = next((m for m in cache.get("models", []) if m.get("slug") == model), {})
+                limits = _limits(data.get("model_context_window") or entry.get("context_window"),
+                                 inputs=entry.get("input_modalities"),
+                                 levels=[e.get("effort") for e in entry.get("supported_reasoning_levels", [])])
+        elif kind == "claude":
+            root = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+            configured = level = ""
+            for file in (root / "settings.json", Path(folder) / ".claude/settings.json", Path(folder) / ".claude/settings.local.json"):
+                settings = _settings(file)
+                data = settings.get("env") or {}
+                configured = settings.get("model") or data.get("ANTHROPIC_MODEL") or configured
+                level = settings.get("effortLevel") or data.get("CLAUDE_CODE_EFFORT_LEVEL") or level
+            model = model or env.get("ANTHROPIC_MODEL") or configured
+            effort = effort or env.get("CLAUDE_CODE_EFFORT_LEVEL") or level
+        elif kind == "openclaw":
+            root = Path(env.get("OPENCLAW_STATE_DIR") or home / ".openclaw")
+            defaults = _settings(Path(env.get("OPENCLAW_CONFIG_PATH") or root / "openclaw.json")).get("agents", {}).get("defaults", {})
+            chosen = defaults.get("model")
+            model = model or (chosen.get("primary") if isinstance(chosen, dict) else chosen)
+            if not member.get("firm"):
+                effort = defaults.get("thinkingDefault")
+        elif kind == "agy":
+            if not model and not session and Path(member["cmd"][0]).stem.lower() == "agy":
+                # agy models 只有目录。用无任务的 ACP 会话读取默认选择，仍通过原来的 CLI 执行。
+                probe = dict(member, cmd=[*member["cmd"], "acp"])
+                with tempfile.TemporaryFile("w+", encoding="utf-8") as log:
+                    try:
+                        current = call_acp(probe, "", "", folder, None, False, None, log, time.time() + 10)["current"]
+                        model = current.get("model") or ""
+                        effort = effort or current.get("effort")
+                        source = "ACP 新会话默认"
+                    except (Fail, OSError):
+                        source = "未取到 ACP 默认值"
+            match = re.search(r"-(low|medium|high|xhigh|max)$", model)
+            if match:
+                effort = match.group(1)
+        if session and kind != "acp":
+            source += "，续聊时以原会话为准"
+        text = f"{source} | 模型 {_label(model) or '未确认'} | 深度 {_label(effort) or '未确认'}"
+        if _label(provider):
+            text += f" | 平台 {_label(provider)}"
+        if _label(mode):
+            text += f" | 模式 {_label(mode)}"
+        return [text + limits]
+    except (Fail, OSError, ValueError, AttributeError, KeyError, TypeError):
+        return [] if after else ["模型信息无法读取，型号与能力未确认"]
+
+
 def _format_acp_error(error: Any) -> str:
     if not isinstance(error, dict):
         return str(error)
@@ -992,6 +1209,8 @@ def call_codex(
     problems: list[str] = []
     for label, want in (("sandbox", sandbox), ("model", model), ("reasoning effort", effort)):
         got = re.search(rf"^{label}: (\S+)", header, re.M)
+        if member.get("report_for") and label != "sandbox" and got and _label(got.group(1)):
+            say(f"[运行回报] {member['report_for']} | {label} {_label(got.group(1))}")
         if want and (not got or got.group(1) != want):
             problems.append(f"没跑在预期的 {label} 上：要 {want}，实际 {got.group(1) if got else '读不到'}")
     return {"answer": answer, "session": resume or (found.group(1) if found else ""), "problems": problems}
@@ -1039,6 +1258,10 @@ def call_claude(
     if data.get("is_error"):
         text = str(data.get("result") or data)[:400]
         raise Fail(("它还没登录，请用户自己在终端里登录一次：" if AUTH_ERROR_RE.search(text) else "Claude Code 报错：") + text)
+    if member.get("report_for") and isinstance(data.get("modelUsage"), dict):
+        for used, usage in data["modelUsage"].items():
+            if _label(used) and isinstance(usage, dict):
+                say(f"[运行回报] {member['report_for']} | 模型 {_label(used)}" + _limits(usage.get("contextWindow"), usage.get("maxOutputTokens")))
     return {"answer": str(data.get("result", "")), "session": str(data.get("session_id", resume or "")), "problems": []}
 
 
@@ -1207,12 +1430,16 @@ def call_acp(
 
     def pump() -> None:
         assert proc.stdout is not None
-        for line in proc.stdout:
-            inbox.put(line)
-        inbox.put(None)
+        try:
+            with proc.stdout:
+                for line in proc.stdout:
+                    inbox.put(line)
+        finally:
+            inbox.put(None)
 
-    threading.Thread(target=pump, daemon=True).start()
-    state: dict[str, Any] = {"id": 0, "parts": [""], "mute": False}
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    state: dict[str, Any] = {"id": 0, "parts": [""], "mute": False, "running": False}
 
     def exited_error() -> Fail:
         tail = _log_tail(log, start)
@@ -1232,13 +1459,18 @@ def call_acp(
         method, params = message.get("method"), message.get("params") or {}
         if method == "session/update" and not state["mute"]:
             update = params.get("update") or {}
-            if update.get("sessionUpdate") == "agent_message_chunk" and (update.get("content") or {}).get("type") == "text":
+            if update.get("sessionUpdate") == "config_option_update" and isinstance(update.get("configOptions"), list):
+                state["option_update"] = update["configOptions"]
+            elif update.get("sessionUpdate") == "agent_message_chunk" and (update.get("content") or {}).get("type") == "text":
                 state["parts"][-1] += update["content"].get("text", "")
             elif update.get("sessionUpdate") == "tool_call":
                 log.write(f"[工具] {update.get('kind', '')} {update.get('title', '')}\n")
                 log.flush()
                 state["parts"].append("")
         elif method == "session/request_permission":
+            if not state["running"]:
+                send({"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}})
+                return
             # Granted, whatever it is: what the member may do was said in the prompt.
             asked = params.get("toolCall") or {}
             opts = params.get("options") or []
@@ -1310,8 +1542,8 @@ def call_acp(
         else:
             opened = request("session/new", where)
             session = opened.get("sessionId") or ""
-        opts = opened.get("configOptions") or []
-        keys = {"mode": ("mode",), "model": ("model",), "effort": ("thought_level", "effort", "reasoning_effort")}
+        opts = opened.get("configOptions") or state.get("option_update") or []
+        keys = {"mode": ("mode",), "model": ("model",), "effort": ("thought_level", "effort", "reasoning_effort", "thinking")}
         older = {
             "mode": ("session/set_mode", "modeId", [m.get("id") for m in (opened.get("modes") or {}).get("availableModes") or []]),
             "model": ("session/set_model", "modelId", [m.get("modelId") for m in (opened.get("models") or {}).get("availableModels") or []]),
@@ -1322,8 +1554,22 @@ def call_acp(
             option = next((o for o in opts if o.get("category") in keys[what] or o.get("id") in keys[what]), None)
             return option, choices(option) if option else [{"value": v} for v in older[what][2]]
 
-        info: dict[str, list[Any]] = {what: [c.get("value") for c in offered(what)[1]] for what in keys}
-        log.write(f"[可选] {json.dumps(info, ensure_ascii=False)}\n")
+        current: dict[str, Any] = {
+            "model": (opened.get("models") or {}).get("currentModelId"),
+            "mode": (opened.get("modes") or {}).get("currentModeId"),
+        }
+        caps = (hello.get("agentCapabilities") or {}).get("promptCapabilities") or {}
+        current["inputs"] = [k for k in ("image", "audio", "embeddedContext") if caps.get(k) is True]
+        info: dict[str, list[Any]] = {}
+
+        def read_options() -> None:
+            for what in keys:
+                option, choices_for_key = offered(what)
+                info[what] = [c.get("value") for c in choices_for_key]
+                if option and option.get("currentValue"):
+                    current[what] = option["currentValue"]
+
+        read_options()
 
         def pick(what: str, label: str, value: str) -> None:
             option, have = offered(what)
@@ -1335,16 +1581,28 @@ def call_acp(
             )
             if len(hit) != 1:
                 raise Fail(
-                    f"{label}“{value}”对不上，可选值：{'、'.join(str(c.get('value')) for c in have) or '（它没给出清单）'}",
+                    f"{label}“{_label(value)}”对不上，可选值：{'、'.join(filter(None, (_label(c.get('value')) for c in have))) or '（它没给出清单）'}",
                     1,
                 )
+            selected = hit[0]["value"]
+            if current.get(what) == selected:
+                return
+            state.pop("option_update", None)
             if option:
-                request("session/set_config_option", {"sessionId": session, "configId": option["id"], "value": hit[0]["value"]})
+                changed = request("session/set_config_option", {"sessionId": session, "configId": option["id"], "value": selected})
             else:
-                request(older[what][0], {"sessionId": session, older[what][1]: hit[0]["value"]})
+                changed = request(older[what][0], {"sessionId": session, older[what][1]: selected})
+            current[what] = None
+            if updated := changed.get("configOptions") or state.get("option_update"):
+                opts[:] = updated
+                read_options()
+            if not current[what]:
+                current.setdefault("unconfirmed", []).append(f"{label} {_label(selected)}")
+            elif current[what] != selected and (what == "model" or member.get("firm")):
+                raise Fail(f"{label}切换未生效，客户端返回 {_label(current[what]) or '未知'}，未发送任务。", 1)
 
         if prompt is None:
-            return {"answer": "", "session": session, "problems": [], "info": info}
+            return {"answer": "", "session": session, "problems": [], "info": info, "current": current}
         if model:
             if resume and not info["model"]:
                 log.write(f"[模型] 续聊未返回可选列表，沿用原会话模型（预设为 {model}）\n")
@@ -1357,7 +1615,11 @@ def call_acp(
                 pick("effort", "推理深度", effort)
             else:
                 log.write(f"[深度] 该工具没有 {effort} 这一档，按它的默认配置运行\n")
+        if member.get("report_for"):
+            for line in _model_details(member, model, effort, folder, resume or "", current):
+                say(f"[模型详情] {member['report_for']} | {line}")
         problems: list[str] = []
+        state["running"] = True
         finished = request("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": prompt}]})
         if finished.get("stopReason") not in (None, "end_turn"):
             problems.append(f"它没有正常答完（{finished.get('stopReason')}）")
@@ -1368,6 +1630,7 @@ def call_acp(
             "session": session,
             "problems": problems,
             "info": info,
+            "current": current,
         }
     finally:
         try:
@@ -1375,6 +1638,7 @@ def call_acp(
         except OSError:
             pass
         _terminate_process(proc)
+        reader.join(timeout=1)
 
 
 Caller = Callable[[MemberConfig, str, str, str, Optional[str], bool, Optional[str], TextIO, float], CallResult]
@@ -1409,12 +1673,18 @@ def call(
     log: TextIO,
     once: Optional[dict[str, str]] = None,
     limit_override: Optional[float] = None,
+    me: Optional[str] = None,
 ) -> CallResult:
     member = config["members"][name]
     model, effort, firm = how(config, scene, name, once) if scene else (member.get("model") or "", member.get("effort") or "", True)
     resolved_member: MemberConfig = dict(
         member, cmd=[newest(member["cmd"][0]) or member["cmd"][0]] + member["cmd"][1:], firm=firm
     )  # type: ignore[assignment]
+    if name != me:
+        resolved_member["report_for"] = name
+        if member["kind"] != "acp":
+            for line in _model_details(resolved_member, model, effort, folder, resume or ""):
+                say(f"[模型详情] {name} | {line}")
     limit_min = limit_override if limit_override is not None else timeout_minutes()
     started, answered = time.time(), threading.Event()
 
@@ -1427,9 +1697,13 @@ def call(
     threading.Thread(target=still_waiting, daemon=True).start()
     log_start = log.tell()
     try:
-        return CALL[resolved_member["kind"]](
+        result = CALL[resolved_member["kind"]](
             resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0
         )
+        if name != me and member["kind"] == "zcode" and result.get("session"):
+            for line in _model_details(resolved_member, model, effort, folder, result["session"], after=True):
+                say(f"[运行回报] {name} | {line}")
+        return result
     except subprocess.TimeoutExpired:
         tail = " ".join(_log_tail(log, log_start, 240).split())
         detail = f"（最后日志：{tail}）" if tail else ""
@@ -1664,7 +1938,7 @@ def show(args: list[str]) -> None:
     print("- 用户同时点两个模型：同一个任务各派一次、并行运行（各带 --to <成员>），两份都回来再对照核实；派活要给每个模型单独的目录。")
     print("- 改安排：以后优先找某个成员 set <场景> --first 成员；只保留指定成员 set <场景> --order 成员1,成员2；指定模型和深度 set <场景> --for <成员> --model M --effort E；写 default 恢复默认。")
     print("- 用户说“这次”“这一回”，只管这一次：run 时加 --to <成员> --model M --effort E，不会记下来。说“以后”才用 set。")
-    print("- 看某个成员能选哪些模型和深度：models <成员>")
+    print("- 派给其他成员前，先用 models <成员> --scene <场景> 核对平台、模型和任务所需能力。候选清单不能证明实际选用或账号可用。")
 
 
 def scene_line(config: Config, scene: SceneSpec, me: Optional[str] = None) -> str:
@@ -1672,16 +1946,16 @@ def scene_line(config: Config, scene: SceneSpec, me: Optional[str] = None) -> st
     if not order:
         return "  现在没有能用的成员。"
     ways = {
-        n: ("用它自己的默认模型" if not model else f"用 {model}")
+        n: "由 ZCode 选择模型和深度" if config["members"][n]["kind"] == "zcode" else ("用它自己的默认模型" if not model else f"请求 {model}")
         + (
             "（深度在模型名里）"
             if re.search(r"-(low|medium|high|xhigh|max)$", model)
-            else f"、深度 {effort}"
+            else f"、{'请求' if firm else '建议'}深度 {effort}"
             if effort
             else "、深度也用它自己的默认"
         )
         for n in order
-        for model, effort, _ in [how(config, scene, n)]
+        for model, effort, firm in [how(config, scene, n)]
     }
     same = len(set(ways.values())) == 1
     return f"  找谁：{' → '.join(order)}。" + ("都" + ways[order[0]] if same else "；".join(f"{n} {way}" for n, way in ways.items()))
@@ -1756,18 +2030,49 @@ def reset(args: list[str]) -> None:
 
 
 def models(args: list[str]) -> None:
+    extra = options(args, "--scene", "--cwd", "--model", "--effort")
     config = load()
     if len(args) != 1 or args[0] not in config["members"]:
-        raise Fail(f"用法：models <成员>，现有：{'、'.join(config['members'])}", 1)
-    member = config["members"][args[0]]
+        raise Fail(f"用法：models <成员> [--scene 场景] [--cwd 目录] [--model M] [--effort E]，现有：{'、'.join(config['members'])}", 1)
+    name = args[0]
+    member = config["members"][name].copy()
     program = newest(member["cmd"][0]) or member["cmd"][0]
+    member["cmd"] = [program, *member["cmd"][1:]]
+    member["report_for"] = name
+    folder = os.path.realpath(os.path.expanduser(extra.get("cwd") or os.getcwd()))
+    if not os.path.isdir(folder):
+        raise Fail("查询模型的工作目录不存在", 1)
+    if "effort" in extra and extra["effort"] not in VALID_EFFORTS:
+        raise Fail("推理深度无效", 1)
+    scene = scene_of(extra["scene"]) if "scene" in extra else None
+    if scene:
+        model, effort, firm = how(config, scene, name, extra)
+    else:
+        model = extra.get("model") or member.get("model", "")
+        effort = extra.get("effort") or member.get("effort", "")
+        firm = bool(effort)
+    member["firm"] = firm
+    if member["kind"] != "zcode" and (model or effort):
+        print(f"请求模型 {_label(model) or '随客户端'} | {'指定' if firm else '建议'}深度 {_label(effort) or '随客户端'}")
+    if scene and scene["write"]:
+        writes = config["tested"].get(name, {}).get("writes")
+        print("写入测试 " + {True: "曾通过", False: "未通过"}.get(writes, "未验证"))
+    if member["kind"] != "acp":
+        for line in _model_details(member, model, effort, folder):
+            print(f"[模型详情] {name} | {line}")
     if member["kind"] == "zcode":
-        print("ZCode 沿用桌面应用中的模型和思考深度，请在 ZCode 中选择。")
-        return
-    if member["kind"] == "agy":
-        print("这个工具的模型名自带思考深度（结尾的 low、medium、high、xhigh）：")
+        print("请在 ZCode 中选择平台、模型和推理深度。清单来自配置，未测试连通性。")
+    elif member["kind"] == "agy":
+        print("以下为可选模型，名称后缀包含推理深度。", flush=True)
         try:
-            subprocess.run(_normalize_launch_cmd([program, "models"]), env=environment(member), timeout=60)
+            result = subprocess.run(_normalize_launch_cmd([program, "models"]), env=environment(member), cwd=folder,
+                                    capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+            if result.returncode:
+                raise Fail("Antigravity 未返回可选模型，请检查客户端登录和网络。")
+            for line in result.stdout.splitlines():
+                ident, _, title = _strip_ansi(line).partition("\t")
+                if _label(ident):
+                    print(f"{_label(ident)}  {_label(title)}")
         except FileNotFoundError:
             raise Fail(f"找不到 {args[0]} 的程序：{program}，重新跑一次 setup", 1)
         except subprocess.TimeoutExpired:
@@ -1775,17 +2080,17 @@ def models(args: list[str]) -> None:
     elif member["kind"] == "acp":
         try:
             with tempfile.TemporaryFile("w+", encoding="utf-8") as log:
-                info = call_acp(
-                    dict(member, cmd=[program] + member["cmd"][1:]),  # type: ignore[arg-type]
-                    "", "", tempfile.gettempdir(), None, False, None, log, time.time() + 120,
-                )["info"]
+                preview = call_acp(member, "", "", folder, None, False, None, log, time.time() + 30)
         except FileNotFoundError:
             raise Fail(f"找不到 {args[0]} 的程序：{program}，重新跑一次 setup", 1)
-        for kind, label in (("model", "模型"), ("effort", "深度"), ("mode", "模式")):
-            print(f"{label}：{'、'.join(map(str, info[kind])) or '它没给出可选项，只能用它自己的默认'}")
-    else:
-        print("这个工具无法自动列出模型，模型名照它自己的叫法填，深度一般是 low、medium、high、xhigh；填错了第一次调用就会报。")
-    print("提示：若用户只说“最强/更快”，把可选列表与官方定位推荐给用户确认，不要自行猜测型号。")
+        except Fail as exc:
+            reason = "请检查登录状态" if AUTH_ERROR_RE.search(str(exc)) else "请检查客户端连接和配置"
+            raise Fail(f"{name} 未返回 ACP 模型信息，{reason}。未发送任务。", exc.code) from None
+        for line in _model_details(member, model, effort, folder, acp=preview["current"]):
+            print(f"[模型详情] {name} | {line}")
+        for key, label in (("model", "模型"), ("effort", "深度"), ("mode", "模式")):
+            values = filter(None, map(_label, preview["info"][key]))
+            print(f"可选{label} {'、'.join(values) or '未提供'}")
 
 
 def member(args: list[str]) -> None:
@@ -1843,7 +2148,7 @@ def test(args: list[str]) -> None:
             say(f"测 {name}（一小轮，在一个空的临时文件夹里），进度日志：{log.name}")
             folder = os.path.realpath(tempfile.mkdtemp(prefix="cast-probe."))
             try:
-                got = call(config, name, None, folder, PROBE, True, None, log, limit_override=probe_limit)
+                got = call(config, name, None, folder, PROBE, True, None, log, limit_override=probe_limit, me=me)
             except Fail as error:
                 got = {"answer": "", "problems": [str(error)]}
             wrote = os.path.exists(os.path.join(folder, "probe.txt"))
@@ -1984,12 +2289,11 @@ def run(args: list[str]) -> None:
         if "diff" in extra or (scene["diff"] and not resume):
             diff_block, temp_diff_path = collect_diff(folder, task, extra.get("diff"))
         prompt = compose_prompt(scene, folder, task, resume=bool(resume), diff_block=diff_block)
-        model, effort, _ = how(config, scene, name, once)
         with tempfile.NamedTemporaryFile("w+", prefix=f"cast-{scene['id']}.", suffix=".log", delete=False, encoding="utf-8") as log:
-            say(f"已交给 {name}（{scene['name']}，{'能改这个目录' if scene['write'] else '只看不改'}，模型 {model or '它的默认'}，深度 {effort or '默认'}），进度日志：{log.name}")
+            say(f"准备交给 {name}（{scene['name']}，{'能改这个目录' if scene['write'] else '只看不改'}），进度日志：{log.name}")
             started = time.time()
             try:
-                got = call(config, name, scene, folder, prompt, scene["write"], resume or None, log, once)
+                got = call(config, name, scene, folder, prompt, scene["write"], resume or None, log, once, me=me)
             except Fail as err:
                 if err.code == 2:
                     note_failure(name, str(err))

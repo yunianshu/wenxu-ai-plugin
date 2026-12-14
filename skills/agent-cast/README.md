@@ -36,6 +36,19 @@
 
 在技能目录运行 `python3 cast.py setup` 扫描和修复失效的程序路径，再用 `python3 cast.py show` 查看成员。Windows 可用 `py -3`。ZCode 桌面版内置的 `zcode.cjs` 需要 Node.js，Kimi Code 需要支持 `kimi acp` 的命令行版本。配置、路径排查及测试方法见[扩展说明](references/extend.md)。
 
+## 派发前评估
+
+可以直接说“列出 ZCode 配置的各个平台和模型”或“看看 Kimi 是否适合审查这个大改动”。技能会先查询目标助手，再对照输入类型、上下文容量、推理要求、工具和写入需求，说明判断依据与未知项。
+
+```powershell
+python3 cast.py models zcode --scene review
+python3 cast.py models kimi --scene work --cwd .
+```
+
+`models` 不发送任务。ACP 客户端可能创建空会话或联网读取模型目录。ZCode 按“平台 → 模型”展示本机配置，跨平台同名项分别保留，停用项会标出。没有明确默认选择时显示“未确认”。派发后可通过该次会话的记录核对具体平台与型号。
+
+上下文上限表示模型容量，实际可用空间还受历史消息和工具输出影响。模型能力、客户端支持的输入、实际写入权限和账号额度需要分别判断。
+
 ## 改设置、自定义场景和二次开发
 
 装完不是固定的，怎么顺手怎么调：
