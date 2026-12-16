@@ -1,4 +1,4 @@
-"""在临时配置和工作目录中验证 ZCode 与 Kimi 的发现、宿主识别和互调。"""
+"""在临时工作区验证协作边界、Git 差异、模型选择和会话行为。"""
 
 import contextlib
 import importlib.util
@@ -130,7 +130,12 @@ class AgentCastTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name)
         self.config = self.home / "config.json"
-        env = patch.dict(os.environ, {
+        tempdir = patch.object(tempfile, "tempdir", str(self.home))
+        tempdir.start()
+        self.addCleanup(tempdir.stop)
+        # 避免 Windows 上整体还原进程环境时丢失值为空的 Git 配置变量。
+        env = patch.object(os, "environ", {
+            **os.environ,
             "AGENT_CAST_CONFIG": str(self.config), "HOME": str(self.home), "USERPROFILE": str(self.home),
             "AGENT_CAST_TIMEOUT": "0.25", "TMPDIR": str(self.home), "TEMP": str(self.home),
         })
@@ -143,6 +148,99 @@ class AgentCastTests(unittest.TestCase):
         for key in ("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE", "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE",
                     "CAST_TEST_METHODS", "CAST_TEST_REJECT"):
             os.environ.pop(key, None)
+
+    def test_subdirectory_diff_and_repository_snapshot(self):
+        root = self.home / "仓库"
+        child = root / "待审 模块"
+        child.mkdir(parents=True)
+        sibling = root / "其他.txt"
+        target = child / "本地.txt"
+
+        def git(*args):
+            proc = subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture",
+                                   "-c", "user.email=fixture@example.invalid", *args],
+                                  capture_output=True, encoding="utf-8", errors="replace")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        git("init", "-q")
+        for path in (target, sibling):
+            path.write_text("initial\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "测试基线")
+        for path in (target, sibling):
+            path.write_text("committed-" + path.stem, encoding="utf-8")
+        git("commit", "-qam", "测试提交")
+        sibling.write_text("outside", encoding="utf-8")
+        (root / "无关.txt").write_text("untracked-outside", encoding="utf-8")
+        folder = str(child)
+        self.assertEqual(cast.collect_diff(folder, "审查", None), ("", None))
+        with self.assertRaisesRegex(cast.Fail, "没有改动"):
+            cast.collect_diff(folder, "审查", "HEAD")
+        target.write_text("inside", encoding="utf-8")
+        (child / "新建.txt").write_text("new-local", encoding="utf-8")
+        for base in (None, "HEAD", "HEAD~1"):
+            diff, temporary = cast.collect_diff(folder, "审查", base)
+            self.assertIsNone(temporary)
+            self.assertIn("本地.txt", diff)
+            self.assertNotIn("其他.txt", diff)
+            self.assertNotIn("outside", diff)
+            self.assertEqual("new-local" in diff, base != "HEAD~1")
+        _, before = cast.snapshot(folder)
+        self.assertTrue(all(stat is not None for _, stat in before.values()))
+        target.write_text("edited inside again", encoding="utf-8")
+        sibling.write_text("also edited outside", encoding="utf-8")
+        _, after = cast.snapshot(folder)
+        self.assertEqual(set(cast.touched(before, after)), {"待审 模块/本地.txt", "其他.txt"})
+
+    def test_failure_empty_answer_and_guard_check_before_success(self):
+        work = self.home / "只读目录"
+        work.mkdir()
+        self.prepare_zcode()
+        for mode in ("timeout", "empty", "changed", "warning"):
+            with self.subTest(mode=mode):
+                cast.note_failure("kimi", "上次失败")
+
+                def respond(*args, **kwargs):
+                    if mode != "warning":
+                        (work / (mode + ".txt")).write_text("模拟变化", encoding="utf-8")
+                    if mode == "timeout":
+                        raise cast.Fail("模拟超时")
+                    return {"answer": "" if mode == "empty" else "本轮回复", "session": "s",
+                            "problems": ["没有正常答完"] if mode == "warning" else []}
+
+                out, err = io.StringIO(), io.StringIO()
+                with patch.object(cast, "call", side_effect=respond), contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(err), self.assertRaises((cast.Fail, SystemExit)) as raised:
+                    cast.run(["review", str(work), "检查", "--to", "kimi", "--force"])
+                failed = mode in ("timeout", "empty")
+                self.assertEqual(raised.exception.code, 2 if failed else 3)
+                self.assertIn("没有正常答完" if mode == "warning" else mode + ".txt", err.getvalue())
+                self.assertNotIn("kimi", cast.load()["tested"])
+                if not failed:
+                    state = cast.load_state()
+                    self.assertEqual(state["rounds"]["kimi:s"], 1)
+                    self.assertEqual(state["failed"]["kimi"]["why"], "上次失败")
+                    self.assertTrue(out.getvalue().rstrip().endswith("[会话 ID：kimi:s]"))
+
+    def test_zcode_external_diff_keeps_large_context_preference(self):
+        events, _ = self.prepare_zcode()
+        rows = json.loads(os.environ["CAST_TEST_CATALOG"])[:2]
+        os.environ["CAST_TEST_CATALOG"] = json.dumps(rows)
+        work = self.home / "外置差异"
+        work.mkdir()
+        for size in (59999, 60001, 180000):
+            with self.subTest(size=size):
+                attachment = cast._format_diff_attachment("a" * size, "本地测试")
+                self.assertEqual(bool(attachment[1]), size > 60000)
+                with patch.object(cast, "collect_diff", return_value=attachment), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as progress:
+                    cast.run(["ask", str(work), "中文测试", "--to", "zcode", "--model", "auto", "--diff", "HEAD"])
+                # 模拟服务端已核对实际收到的型号，这里还要核对用户看到的选择与理由。
+                self.assertIn("平台乙 → shared", progress.getvalue())
+                self.assertEqual("外置差异优先大上下文" in progress.getvalue(), size > 60000)
+                if attachment[1]:
+                    self.assertFalse(Path(attachment[1]).exists())
+        self.assertEqual(events.read_text().splitlines().count("session/send"), 3)
 
     def test_zcode_platform_models_and_real_session_take_precedence(self):
         root = self.home / ".zcode"
@@ -320,6 +418,105 @@ class AgentCastTests(unittest.TestCase):
             cast.call(cast.load(), "kimi", cast.scene_of("ask"), str(self.home), "中文测试", False, None, log,
                       {"model": "alpha/small"}, me="codex")
         self.assertEqual(events.read_text().splitlines().count("session/prompt"), 1)
+
+    def test_acp_readonly_permissions_and_reply_scope(self):
+        decisions = []
+
+        @contextlib.contextmanager
+        def rpc(cmd, env, folder, log, deadline, receive):
+            def chunk(sid, text):
+                update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+                receive({"method": "session/update", "params": {"sessionId": sid, "update": update}}, decisions.append)
+
+            def request(method, params):
+                if method == "initialize":
+                    return {"agentCapabilities": {"sessionCapabilities": {"resume": {}}}}
+                if method == "session/resume":
+                    chunk("one", "历史回答")
+                    options = [{"id": "model", "currentValue": "已选模型", "options": []}]
+                    receive({"method": "session/update", "params": {"sessionId": "one", "update": {
+                        "sessionUpdate": "config_option_update", "configOptions": options}}}, decisions.append)
+                    return {}
+                self.assertEqual(method, "session/prompt")
+                for sid, kind, choice in [("one", "edit", "allow_once"), ("one", "delete", "allow_always"),
+                                          ("one", "read", "allow_always"), ("one", "execute", "allow_once"),
+                                          ("two", "read", "allow_once"), ("one", "read", "allow_once")]:
+                    request_data = {"sessionId": sid, "toolCall": {"kind": kind},
+                                    "options": [{"kind": choice, "optionId": choice}]}
+                    receive({"id": len(decisions), "method": "session/request_permission", "params": request_data},
+                            decisions.append)
+                chunk("two", "无关回答")
+                chunk("one", "本轮回答")
+                return {"stopReason": "end_turn"}
+            yield request, None
+
+        with patch.object(cast, "_stdio_rpc", rpc):
+            result = cast.call_acp({"cmd": ["模拟"]}, "", "", str(self.home), "只读", False, "one", io.StringIO(), 0)
+        self.assertEqual(result["answer"], "本轮回答")
+        self.assertEqual(result["current"]["model"], "已选模型")
+        self.assertTrue(result["problems"])
+        self.assertEqual([item["result"]["outcome"]["outcome"] for item in decisions],
+                         ["cancelled"] * 5 + ["selected"])
+
+    def test_acp_session_open_keeps_matching_options_after_foreign_update(self):
+        @contextlib.contextmanager
+        def rpc(cmd, env, folder, log, deadline, receive):
+            def request(method, params):
+                if method == "initialize":
+                    return {}
+                self.assertEqual(method, "session/new")
+                for sid, model in ((first_sid, "expected"), ("other", "foreign")):
+                    options = [{"id": "model", "currentValue": model, "options": [{"value": model}]}]
+                    data = {"update": {"sessionUpdate": "config_option_update", "configOptions": options}}
+                    if sid:
+                        data["sessionId"] = sid
+                    receive({"method": "session/update", "params": data}, None)
+                return {"sessionId": "ours"}
+            yield request, None
+
+        for first_sid in ("ours", None):
+            with self.subTest(sid=first_sid), patch.object(cast, "_stdio_rpc", rpc):
+                reply = cast.call_acp({"cmd": ["模拟"]}, "", "", str(self.home), None, False, None, io.StringIO(), 0)
+                self.assertEqual(reply["current"]["model"], "expected")
+                self.assertEqual(reply["info"]["model"], ["expected"])
+
+    def test_acp_resume_explicit_request_and_presets(self):
+        script = self.home / "模拟客户端.py"
+        script.write_text(ASSISTANT, encoding="utf-8")
+        events = self.home / "events.txt"
+        os.environ["CAST_TEST_METHODS"] = str(events)
+        member = {"kind": "acp", "cmd": [sys.executable, "-I", "-X", "utf8", str(script), "acp"],
+                  "model": "default-model", "effort": "high"}
+        config = {"members": {"kimi": member}, "scenes": {}, "tested": {}}
+        for once in ({"model": "new"}, {"effort": "high"}):
+            with self.subTest(once=once), tempfile.TemporaryFile("w+", encoding="utf-8") as log, \
+                    self.assertRaisesRegex(cast.Fail, "未发送"):
+                cast.call(config, "kimi", None, str(self.home), "中文测试", False, "sess_k", log, once)
+        self.assertNotIn("session/prompt", events.read_text().splitlines())
+        with contextlib.redirect_stderr(io.StringIO()) as err, tempfile.TemporaryFile("w+", encoding="utf-8") as log:
+            reply = cast.call(config, "kimi", None, str(self.home), "中文测试", False, "sess_k", log, me="kimi")
+        self.assertIn("沿用", err.getvalue())
+        self.assertEqual(reply["answer"], "Kimi 正文")
+        self.assertEqual(events.read_text().splitlines().count("session/prompt"), 1)
+
+    def test_acp_missing_switch_report_warns_even_for_current_member(self):
+        @contextlib.contextmanager
+        def rpc(cmd, env, folder, log, deadline, receive):
+            def request(method, params):
+                if method == "session/new":
+                    return {"sessionId": "one", "configOptions": [
+                        {"id": "model", "currentValue": "old", "options": [{"value": "new"}]}]}
+                if method == "session/prompt":
+                    update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "回答"}}
+                    receive({"method": "session/update", "params": {"update": update}}, None)
+                return {}
+            yield request, None
+
+        with patch.object(cast, "_stdio_rpc", rpc), contextlib.redirect_stderr(io.StringIO()) as err:
+            reply = cast.call_acp({"cmd": ["模拟"]}, "new", "", str(self.home), "测试", False, None, io.StringIO(), 0)
+        self.assertEqual(reply["answer"], "回答")
+        self.assertIn("未回报", err.getvalue())
+        self.assertIn("new", err.getvalue())
 
     def test_current_agent_skips_model_probe(self):
         member = {"kind": "claude", "cmd": ["claude"]}

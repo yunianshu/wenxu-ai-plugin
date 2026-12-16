@@ -81,6 +81,8 @@ class MemberConfig(TypedDict, total=False):
     login: list[str]
     provider: str
     task: str
+    external_diff: bool
+    explicit_options: tuple[str, ...]
     model: str
     effort: str
     env_file: str
@@ -138,7 +140,7 @@ class CallResult(TypedDict, total=False):
     current: dict[str, Any]
 
 
-VERSION = "0.1.0+wenxu.3"
+VERSION = "0.1.0+wenxu.4"
 HERE = os.path.dirname(os.path.realpath(__file__))
 CONFIG = os.environ.get("AGENT_CAST_CONFIG") or os.path.expanduser("~/.config/agent-cast/config.json")
 MARK = "AGENT_CAST_ACTIVE"  # set for every dispatched agent, so one that finds this skill can't dispatch again
@@ -294,11 +296,13 @@ def note_failure(name: str, why: str) -> None:
         save_state(state)
 
 
-def note_success(name: str, session_key: str = "", round_no: int = 0) -> None:
+def note_reply(name: str, session_key: str = "", round_no: int = 0, *, passed: bool) -> None:
     with state_lock():
         state = load_state()
-        state["failed"].pop(name, None)
+        if passed:
+            state["failed"].pop(name, None)
         if session_key:
+            # 本轮已消耗，即使结果有告警也不能据此绕过轮数限制。
             state["rounds"][session_key] = round_no
         save_state(state)
 
@@ -547,7 +551,7 @@ def access_policy(scene: SceneSpec) -> str:
 def _collect_untracked_diffs(folder: str, git_base: list[str]) -> str:
     """Build unified diffs for newly created untracked files so review never silently misses them."""
     listed = subprocess.run(
-        git_base + ["ls-files", "--others", "--exclude-standard", "-z"],
+        git_base + ["ls-files", "--others", "--exclude-standard", "-z", "--", "."],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -584,33 +588,26 @@ def _collect_untracked_diffs(folder: str, git_base: list[str]) -> str:
 
 def collect_diff(folder: str, task: str, diff_base: Optional[str]) -> tuple[str, Optional[str]]:
     """The changes a scene asked to have attached (`diff: true`), or the ones `--diff` names."""
-    git_base = ["git", "--no-optional-locks", "-C", folder, "-c", "core.quotePath=false"]
-    if diff_base is not None:
-        spec = ["diff", "HEAD"] if diff_base == "HEAD" else ["diff", f"{diff_base}...HEAD"]
-        proc = subprocess.run(git_base + spec, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if proc.returncode != 0:
-            raise Fail(f"导出 diff 失败（git {' '.join(spec)}）：{proc.stderr.strip()[:200]}", 1)
-        combined = proc.stdout.rstrip()
-        if diff_base == "HEAD":
-            extra_new = _collect_untracked_diffs(folder, git_base)
-            if extra_new:
-                combined = (combined + "\n" + extra_new).strip() if combined else extra_new
-        if not combined.strip():
-            raise Fail(f"git {' '.join(spec)} 没有改动可审", 1)
-        return _format_diff_attachment(combined, f"git {' '.join(spec)}")
-
-    # Attach the uncommitted changes (including newly created untracked files) when the task carries no diff of its own
-    has_diff_ref = bool(re.search(r"diff --git|^@@ |\.(?:diff|patch)\b", task, re.M))
-    if has_diff_ref:
+    auto = diff_base is None
+    if auto and re.search(r"diff --git|^@@ |\.(?:diff|patch)\b", task, re.M):
         return "", None
-    proc = subprocess.run(git_base + ["diff", "HEAD"], capture_output=True, text=True, encoding="utf-8", errors="replace")
-    tracked = proc.stdout.rstrip() if proc.returncode == 0 else ""
-    untracked = _collect_untracked_diffs(folder, git_base) if proc.returncode == 0 else ""
-    combined = (tracked + "\n" + untracked).strip() if tracked and untracked else (tracked or untracked)
-    if combined.strip():
-        say("这个场景要带上改动内容，任务里没附，已自动附上当前还没提交的改动（git diff HEAD 及新建文件）")
-        return _format_diff_attachment(combined, "git diff HEAD（自动附加）")
-    return "", None
+    git_base = ["git", "--no-optional-locks", "-C", folder, "-c", "core.quotePath=false"]
+    revision = "HEAD" if auto or diff_base == "HEAD" else f"{diff_base}...HEAD"
+    spec = ["diff", revision, "--relative", "--", "."]
+    proc = subprocess.run(git_base + spec, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode:
+        if auto:
+            return "", None
+        raise Fail(f"导出 diff 失败（git {' '.join(spec)}）：{proc.stderr.strip()[:200]}", 1)
+    untracked = _collect_untracked_diffs(folder, git_base) if revision == "HEAD" else ""
+    combined = "\n".join(filter(None, (proc.stdout.rstrip(), untracked)))
+    if not combined.strip():
+        if auto:
+            return "", None
+        raise Fail(f"git {' '.join(spec)} 没有改动可审", 1)
+    if auto:
+        say("已自动附上任务目录内未提交的改动和新建文件")
+    return _format_diff_attachment(combined, "git diff HEAD（自动附加）" if auto else f"git {' '.join(spec)}")
 
 
 def _format_diff_attachment(diff_text: str, label: str) -> tuple[str, Optional[str]]:
@@ -675,11 +672,14 @@ def how(config: Config, scene: Optional[SceneSpec], name: str,
 
 # ---------- what the folder looked like ----------
 
-def snapshot(folder: str) -> tuple[str, dict[str, tuple[str, Optional[tuple[int, int]]]]]:
+FileStates = dict[str, tuple[str, Optional[tuple[int, int]]]]
+
+
+def snapshot(folder: str) -> tuple[str, FileStates]:
     """HEAD and every changed or untracked file's size and time; outside a repository, every file's."""
-    def stat(path: str) -> Optional[tuple[int, int]]:
+    def stat(base: str, path: str) -> Optional[tuple[int, int]]:
         try:
-            s = os.stat(os.path.join(folder, path))
+            s = os.stat(os.path.join(base, path))
             return s.st_size, s.st_mtime_ns
         except OSError:
             return None
@@ -687,6 +687,11 @@ def snapshot(folder: str) -> tuple[str, dict[str, tuple[str, Optional[tuple[int,
     git = ["git", "--no-optional-locks", "-C", folder, "-c", "core.quotePath=false"]  # plain `git status` rewrites the index
     listed = subprocess.run(git + ["status", "--porcelain", "-uall", "-z"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if listed.returncode == 0:
+        # porcelain v1 返回仓库根相对路径。快照覆盖整仓，发给助手的差异仅限任务目录。
+        top = subprocess.run(git + ["rev-parse", "--show-toplevel"], capture_output=True, encoding="utf-8", errors="replace")
+        root = top.stdout.rstrip("\r\n")
+        if top.returncode or not root:
+            raise Fail("无法确定 Git 仓库根目录，不能核实文件变化。")
         head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
         entries: dict[str, tuple[str, Optional[tuple[int, int]]]] = {}
         tokens = listed.stdout.split("\0")
@@ -697,12 +702,12 @@ def snapshot(folder: str) -> tuple[str, dict[str, tuple[str, Optional[tuple[int,
             if len(entry) <= 3:
                 continue
             status, rel = entry[:2], entry[3:]
-            entries[rel] = (status, stat(rel))
+            entries[rel] = (status, stat(root, rel))
             if ("R" in status or "C" in status) and idx < len(tokens):
                 old_rel = tokens[idx]
                 idx += 1
                 if old_rel:
-                    entries[old_rel] = (status + "<-", stat(old_rel))
+                    entries[old_rel] = (status + "<-", stat(root, old_rel))
         return head, entries
     files: dict[str, tuple[str, Optional[tuple[int, int]]]] = {}
     for root, dirs, names in os.walk(folder):
@@ -711,15 +716,29 @@ def snapshot(folder: str) -> tuple[str, dict[str, tuple[str, Optional[tuple[int,
             if name == ".DS_Store":
                 continue
             path = os.path.relpath(os.path.join(root, name), folder)
-            files[path] = ("", stat(path))
+            files[path] = ("", stat(folder, path))
     return "", files
 
 
-def touched(
-    before: dict[str, tuple[str, Optional[tuple[int, int]]]],
-    after: dict[str, tuple[str, Optional[tuple[int, int]]]],
-) -> list[str]:
+def touched(before: FileStates, after: FileStates) -> list[str]:
     return sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+
+
+def workspace_problems(folder: str, head: str, before: FileStates, *, write: bool, answered: bool) -> list[str]:
+    """失败也要核对部分写入，快照异常不得覆盖原调用错误。"""
+    try:
+        head_after, after = snapshot(folder)
+    except (Fail, OSError, subprocess.SubprocessError) as exc:
+        return [f"调用后无法核实工作区变化（{exc}），请手动检查"]
+    problems = []
+    if head_after != head:
+        problems.append(f"工作区 HEAD 已变化（{head[:8]} → {head_after[:8]}）")
+    if not write or not answered:
+        changed = touched(before, after)
+        if changed:
+            reason = "本轮只读" if not write else "本轮未完成"
+            problems.append(f"{reason}，但目录中这些文件已变化：" + "、".join(changed[:20]))
+    return problems
 
 
 # ---------- the kinds of member ----------
@@ -1391,7 +1410,11 @@ def _zcode_choose(catalog: dict[str, Any], member: MemberConfig, model: str, eff
     long_input = bool(re.search(r"长文|长上下文|全仓|整个仓库|大型改动|海量|long context", task, re.I))
     long_output = bool(re.search(r"详细报告|完整报告|长篇|大段代码|详细文档|full report", task, re.I))
     target = effort or ("high" if re.search(r"复杂|架构|推理|根因|深度分析|architecture|root cause", task, re.I) else "")
-    if long_input:
+    if auto and member.get("external_diff"):
+        # 文件路径很短，实际要读的差异很大。只调整排序，不把附件字节数当作 token 数。
+        long_input = True
+        reasons.append("外置差异优先大上下文")
+    elif long_input:
         reasons.append("优先大上下文")
     if long_output:
         reasons.append("优先长输出")
@@ -1712,14 +1735,28 @@ def call_acp(
     deadline: float,
 ) -> CallResult:
     """A minimal Agent Client Protocol client: one session, one prompt, then the agent is shut down."""
-    state: dict[str, Any] = {"parts": [""], "mute": False, "running": False}
+    session = resume or ""
+    state: dict[str, Any] = {"parts": [""], "running": False}
+    problems: list[str] = []
+    option_updates: dict[str, list[dict[str, Any]]] = {}
+
+    def session_options(response: dict[str, Any]) -> list[dict[str, Any]]:
+        # session/new 返回前尚不知道目标 ID，按会话暂存，最后才回退到未标 ID 的通知。
+        options = response.get("configOptions") or option_updates.get(session) or option_updates.get("") or []
+        option_updates.clear()
+        return options
 
     def incoming(message: dict[str, Any], send: Callable) -> None:
         method, params = message.get("method"), message.get("params") or {}
-        if method == "session/update" and not state["mute"]:
+        sid = params.get("sessionId")
+        unrelated = bool(session and sid and sid != session)
+        if method == "session/update" and not unrelated:
             update = params.get("update") or {}
             if update.get("sessionUpdate") == "config_option_update" and isinstance(update.get("configOptions"), list):
-                state["option_update"] = update["configOptions"]
+                # 建立或恢复会话时也可能收到配置，但此时回放的历史正文不属于本轮。
+                option_updates[sid or ""] = update["configOptions"]
+            elif not state["running"]:
+                return
             elif update.get("sessionUpdate") == "agent_message_chunk" and (update.get("content") or {}).get("type") == "text":
                 state["parts"][-1] += update["content"].get("text", "")
             elif update.get("sessionUpdate") == "tool_call":
@@ -1727,14 +1764,20 @@ def call_acp(
                 log.flush()
                 state["parts"].append("")
         elif method == "session/request_permission":
-            if not state["running"]:
+            if unrelated or not state["running"]:
                 send({"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}})
                 return
-            # Granted, whatever it is: what the member may do was said in the prompt.
             asked = params.get("toolCall") or {}
             opts = params.get("options") or []
-            option = next((o for kind in ("allow_once", "allow_always") for o in opts if o.get("kind") == kind), None)
-            log.write(f"[允许] {asked.get('kind', '')} {asked.get('title', '')}\n")
+            kind = str(asked.get("kind") or "").lower()
+            # 只读场景不代批写操作、任意命令或永久授权，未标明用途也不猜测。
+            grants = ("allow_once", "allow_always")
+            if not write:
+                grants = ("allow_once",) if kind in ("read", "search", "think") else ()
+            option = next((o for grant in grants for o in opts if o.get("kind") == grant), None)
+            if not option and not write and not problems:
+                problems.append("只读场景已拒绝额外权限，请核实本轮检查的覆盖范围")
+            log.write(f"[{'允许' if option else '拒绝'}] {kind} {asked.get('title', '')}\n")
             log.flush()
             outcome = {"outcome": "selected", "optionId": option["optionId"]} if option else {"outcome": "cancelled"}
             send({"id": message["id"], "result": {"outcome": outcome}})
@@ -1762,16 +1805,15 @@ def call_acp(
             if isinstance((can.get("sessionCapabilities") or {}).get("resume"), dict):
                 opened = request("session/resume", {**where, "sessionId": resume})
             elif can.get("loadSession"):
-                state["mute"] = True
                 opened = request("session/load", {**where, "sessionId": resume})
-                state.update(mute=False, parts=[""])
             else:
                 raise Fail("这个工具不支持接着上次的对话继续，请重新派一次并把上一轮结论写进任务里", 1)
-            session = resume
         else:
             opened = request("session/new", where)
             session = opened.get("sessionId") or ""
-        opts = opened.get("configOptions") or state.get("option_update") or []
+        if not session or (opened.get("sessionId") and opened["sessionId"] != session):
+            raise Fail("ACP 未确认目标会话，未发送任务。", 1)
+        opts = session_options(opened)
         keys = {"mode": ("mode",), "model": ("model",), "effort": ("thought_level", "effort", "reasoning_effort", "thinking")}
         older = {
             "mode": ("session/set_mode", "modeId", [m.get("id") for m in (opened.get("modes") or {}).get("availableModes") or []]),
@@ -1802,6 +1844,13 @@ def call_acp(
 
         def pick(what: str, label: str, value: str) -> None:
             option, have = offered(what)
+            if resume and not have:
+                if current.get(what) == value:
+                    return
+                if what in member.get("explicit_options", ()):
+                    raise Fail(f"续聊未返回可选{label}，无法确认本次指定的 {_label(value)}，未发送任务。", 1)
+                say(f"续聊未返回可选{label}，沿用原会话设置（预设为 {_label(value)}）")
+                return
             low = value.lower()
             hit = (
                 [c for c in have if value in (c.get("value"), c.get("name"))]
@@ -1816,38 +1865,34 @@ def call_acp(
             selected = hit[0]["value"]
             if current.get(what) == selected:
                 return
-            state.pop("option_update", None)
+            option_updates.clear()
             if option:
                 changed = request("session/set_config_option", {"sessionId": session, "configId": option["id"], "value": selected})
             else:
                 changed = request(older[what][0], {"sessionId": session, older[what][1]: selected})
             current[what] = None
-            if updated := changed.get("configOptions") or state.get("option_update"):
+            if updated := session_options(changed):
                 opts[:] = updated
                 read_options()
             if not current[what]:
                 current.setdefault("unconfirmed", []).append(f"{label} {_label(selected)}")
+                if not member.get("report_for"):
+                    say(f"客户端未回报切换结果，已请求{label} {_label(selected)}，实际值未确认")
             elif current[what] != selected and (what == "model" or member.get("firm")):
                 raise Fail(f"{label}切换未生效，客户端返回 {_label(current[what]) or '未知'}，未发送任务。", 1)
 
         if prompt is None:
             return {"answer": "", "session": session, "problems": [], "info": info, "current": current}
         if model:
-            if resume and not info["model"]:
-                log.write(f"[模型] 续聊未返回可选列表，沿用原会话模型（预设为 {model}）\n")
-            else:
-                pick("model", "模型", model)
+            pick("model", "模型", model)
         if effort:
-            if resume and not info["effort"]:
-                log.write(f"[深度] 续聊未返回可选列表，沿用原会话深度（预设为 {effort}）\n")
-            elif member.get("firm") or effort in info["effort"]:
+            if member.get("firm") or effort in info["effort"] or (resume and not info["effort"]):
                 pick("effort", "推理深度", effort)
             else:
                 log.write(f"[深度] 该工具没有 {effort} 这一档，按它的默认配置运行\n")
         if member.get("report_for"):
             for line in _model_details(member, model, effort, folder, resume or "", current):
                 say(f"[模型详情] {member['report_for']} | {line}")
-        problems: list[str] = []
         state["running"] = True
         finished = request("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": prompt}]})
         if finished.get("stopReason") not in (None, "end_turn"):
@@ -1896,6 +1941,7 @@ def call(
     once: Optional[dict[str, str]] = None,
     limit_override: Optional[float] = None,
     me: Optional[str] = None,
+    external_diff: bool = False,
 ) -> CallResult:
     member = config["members"][name]
     provider, model, effort, firm = how(config, scene, name, once)
@@ -1903,7 +1949,9 @@ def call(
         member, cmd=[newest(member["cmd"][0]) or member["cmd"][0]] + member["cmd"][1:], firm=firm
     )  # type: ignore[assignment]
     if member["kind"] == "zcode":
-        resolved_member.update(provider=provider, task=(once or {}).get("task", ""))
+        resolved_member.update(provider=provider, task=(once or {}).get("task", ""), external_diff=external_diff)
+    elif member["kind"] == "acp":
+        resolved_member["explicit_options"] = tuple(k for k in ("model", "effort") if (once or {}).get(k))
     if name != me:
         resolved_member["report_for"] = name
         if member["kind"] != "acp":
@@ -2413,8 +2461,8 @@ def test(args: list[str]) -> None:
             if name in latest_cfg["members"]:
                 latest_cfg["tested"][name] = result
                 save(latest_cfg)
-        if result.get("answers"):
-            note_success(name)
+        if result.get("answers") and not got["problems"]:
+            note_reply(name, passed=True)
         return line
 
     if len(names) == 1:
@@ -2526,8 +2574,8 @@ def run(args: list[str]) -> None:
     head_before, before = snapshot(folder)
     if scene["write"] and head_before and before and "allow_dirty" not in switched:
         raise Fail(
-            f"派活目录 {folder} 存在未提交改动（{len(before)} 个文件），请先给它一个干净的独立目录（如 git worktree 或干净副本），"
-            "避免改动混在一起；确需在此目录继续请加 --allow-dirty。",
+            f"派活目录所在仓库有未提交改动（{len(before)} 个文件）。脚本不会创建独立副本，"
+            "请指定已准备好的干净目录。确需在此目录继续时可加 --allow-dirty。",
             1,
         )
 
@@ -2540,8 +2588,12 @@ def run(args: list[str]) -> None:
         with tempfile.NamedTemporaryFile("w+", prefix=f"cast-{scene['id']}.", suffix=".log", delete=False, encoding="utf-8") as log:
             say(f"准备交给 {name}（{scene['name']}，{'能改这个目录' if scene['write'] else '只看不改'}），进度日志：{log.name}")
             started = time.time()
+            got = None
             try:
-                got = call(config, name, scene, folder, prompt, scene["write"], resume or None, log, once, me=me)
+                got = call(config, name, scene, folder, prompt, scene["write"], resume or None, log, once,
+                           me=me, external_diff=temp_diff_path is not None)
+                if not got["answer"].strip():
+                    raise Fail("没拿到回答，原因看进度日志")
             except Fail as err:
                 if err.code == 2:
                     note_failure(name, str(err))
@@ -2554,20 +2606,23 @@ def run(args: list[str]) -> None:
                     else:
                         say(f"不要对 {name} 连着重试；请告知用户失败原因并询问是否换人。")
                 raise
+            finally:
+                # 调用可能已写入后才失败，不能等收到有效回答才检查工作区。
+                problems = workspace_problems(folder, head_before, before, write=scene["write"],
+                                              answered=bool(got and got["answer"].strip()))
+                if got:
+                    problems.extend(got["problems"])
+                for problem in problems:
+                    say(f"注意：{problem}")
+                if problems:
+                    say("请先核查上述告警，再决定是否采纳结果或继续操作。")
     finally:
         if temp_diff_path and os.path.exists(temp_diff_path):
             os.remove(temp_diff_path)
 
-    head_after, after = snapshot(folder)
     say(f"{name} 答完了，用了 {int(time.time() - started) // 60} 分 {int(time.time() - started) % 60} 秒")
-    if not got["answer"].strip():
-        note_failure(name, "没拿到回答")
-        if not explicit_to and fallbacks:
-            say(f"不要对 {name} 连着重试；未点名可改用下一顺位：--to {fallbacks[0]}")
-        raise Fail("没拿到回答，原因看进度日志")
-
-    note_success(name, f"{name}:{got['session']}" if got["session"] else "", next_round)
-    if name not in config["tested"] or not config["tested"][name].get("answers"):
+    note_reply(name, f"{name}:{got['session']}" if got["session"] else "", next_round, passed=not problems)
+    if not problems and not config["tested"].get(name, {}).get("answers"):
         with state_lock():
             latest_cfg = load()
             if name in latest_cfg["members"]:
@@ -2582,7 +2637,10 @@ def run(args: list[str]) -> None:
 
     print(got["answer"].rstrip())
     who = config["members"][name].get("short") or name
-    print(f"\n[接下来] {(scene['after'] or AFTER).rstrip('。')}。向用户汇报时，说清哪些出自 {who}、哪些你核实过。")
+    if problems:
+        print("\n[接下来] 本轮存在告警，请核实工作区和实际结果后再采纳。")
+    else:
+        print(f"\n[接下来] {(scene['after'] or AFTER).rstrip('。')}。向用户汇报时，说清哪些出自 {who}、哪些你核实过。")
     if got["session"]:
         print(f"[会话 ID：{name}:{got['session']}]")
         if scene["max_rounds"] is not None and next_round >= scene["max_rounds"]:
@@ -2592,15 +2650,7 @@ def run(args: list[str]) -> None:
     else:
         print("[该工具没返回会话 ID，追问需要重新发起]")
 
-    problems = list(got["problems"])
-    if head_after != head_before:
-        problems.append(f"它在 {folder} 里提交了或换了分支（{head_before[:8]} → {head_after[:8]}）")
-    if not scene["write"] and (changed := touched(before, after)):
-        problems.append("这一轮只让看，但目录里这些文件变了：" + "、".join(changed[:20]))
     if problems:
-        for problem in problems:
-            say(f"注意：{problem}")
-        say("护栏已触发：请先检查它动了什么，再决定这次回答还能不能用。")
         sys.exit(3)
 
 

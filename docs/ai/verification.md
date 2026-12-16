@@ -11,7 +11,7 @@ python3 -X utf8 "ai-project-steward/scripts/project_docs.py" audit --root .
 
 ## 独立技能 agent-cast
 
-- 在仓库根目录运行 `python3 -X utf8 -B -m unittest discover -s tools/tests -p 'test_agent_cast.py' -v`。临时配置和模拟进程覆盖 Windows 发现与互调、ZCode 平台和模型匹配、自动选模与预览、切换失败拦截、权限请求、续聊与本轮回复核对、ACP 查询与切换、配置覆盖及缺失回退。测试不访问真实模型，账号可用性需另行验证。
+- 在仓库根目录运行 `python3 -X utf8 -B -m unittest discover -s tools/tests -p 'test_agent_cast.py' -v`。临时 Git 仓库验证子目录差异与整仓快照。模拟调用覆盖失败后核验、告警和轮次、Windows 发现与互调、ZCode 平台匹配与大差异选模、ACP 只读权限、续聊选模和跨会话消息过滤。测试不访问真实模型，账号可用性需另行验证。
 
 ## 分发校验
 

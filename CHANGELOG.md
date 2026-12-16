@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Add
 
 ### Fixed
 
+- 2026-12-16 更新 [agent-cast](skills/agent-cast/README.md) `0.1.0+wenxu.4`，基于本仓库 `wenxu.3`。按任务目录收集差异，按仓库根核对快照，失败与告警不再误记成功。修复大差异选模、ACP 只读授权、续聊选模及跨会话回复混入，明确独立副本和复核基线的职责。目录摘要 `4a0fdf82e151`。
+
 - `parallel-feature-workflow` 集成完成后分支 worktree 目录残留：`worktree_flow.py` 新增 `remove` 子命令（拒绝未合并/脏工作区，`--force` 仅限放弃干净工作区，变空 `.worktrees` 父目录一并清理，`--delete-branch` 连分支引用一起删除），技能约定改为完成后先询问用户、确认后才清理目录与分支，新增真实 Git 流程回归测试。
 
 ### Changed
