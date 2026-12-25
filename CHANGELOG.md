@@ -14,7 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Add
 
 ### Changed
 
-- 插件更名为 `wenxu-ai`，合并为 12 个插件技能，调用统一使用 `wenxu-ai:技能名`，移除并行分支交付技能。
+- 将工程评分并入[项目代码审查](wenxu-ai/skills/project-code-review/SKILL.md)，插件现有 11 个技能。工作簿和对话评分共用规则表，分发时归档可核实的旧评分副本。需求澄清按实际分歧提问，持续修复按证据和预算决定是否继续。
+
+- 插件更名为 `wenxu-ai`，当时合并为 12 个插件技能，调用统一使用 `wenxu-ai:技能名`，移除并行分支交付技能。
 - 更新 Codex、ZCode、Claude Code、Kimi 和 OpenCode 的分发与校验配置。
 
 - 2026-12-14 更新 [agent-cast](wenxu-ai/skills/agent-cast/README.md) `0.1.0+wenxu.3`。ZCode 支持指定平台和模型、限定平台自动选模及跨平台按任务选模。预览不发送任务，执行时核对会话选择和本轮回复。目录摘要 `711876895749`。

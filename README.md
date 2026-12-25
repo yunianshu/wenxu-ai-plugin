@@ -1,6 +1,6 @@
 # wenxu-ai-plugin
 
-面向 AI 编程助手的 `wenxu-ai` 插件，包含 12 个技能，覆盖工程协作、开发与评审、项目文档、图表和发布。
+面向 AI 编程助手的 `wenxu-ai` 插件，包含 11 个技能，覆盖工程协作、开发、工程评分与项目审查、文档、图表和发布。
 
 ## 项目概述
 
@@ -17,15 +17,25 @@ Codex、ZCode 和 Claude Code 加载完整插件，使用 `wenxu-ai:技能名` �
 | 交付发布产物 | [项目打包](wenxu-ai/skills/project-packager/SKILL.md) | `$wenxu-ai:project-packager` 检查打包部署流程和发布产物。 |
 | 多个编程助手协作 | [agent-cast](wenxu-ai/skills/agent-cast/README.md) | `$wenxu-ai:agent-cast` 让 ZCode 审查改动，再让 Kimi 独立复核。 |
 | 审查个人或团队的工作方式 | [工作系统审查](wenxu-ai/skills/work-system-review/SKILL.md) | `$wenxu-ai:work-system-review` 对照近期交付记录，找出重复劳动，只设计一个七天实验。 |
-| 判断软件工程质量和证据覆盖度 | [代码工程评分](wenxu-ai/skills/code-engineering-score/SKILL.md) | `$wenxu-ai:code-engineering-score` 评估当前工程，给出可复算分数、风险和待补证项。 |
-| 交付项目审查报告 | [项目代码审查](wenxu-ai/skills/project-code-review/SKILL.md) | `$wenxu-ai:project-code-review` 审查本项目并生成包含检查要点、评分与整改清单的 Excel。 |
+| 工程评分、上线审查和整改复审 | [项目代码审查与工程评分](wenxu-ai/skills/project-code-review/SKILL.md) | `$wenxu-ai:project-code-review` 评估本项目，给出可复算的分数、证据覆盖度、风险和整改建议。 |
 | 复杂开发与根因排查 | [深度工程](wenxu-ai/skills/deep-engineer/SKILL.md) | `$wenxu-ai:deep-engineer` 按改动复杂度组织规格、实现和验证。 |
 | 持续修复与验收 | [自主循环迭代](wenxu-ai/skills/iterate-until-verified/SKILL.md) | `$wenxu-ai:iterate-until-verified` 修复导出并从最终文件读回验证。 |
 | 定位和优化性能瓶颈 | [系统性能优化](wenxu-ai/skills/perf-100x/SKILL.md) | `$wenxu-ai:perf-100x` 实测查询瓶颈并验证优化后的结果。 |
 | 对照已交付软件 | [原版对照与流程验证](wenxu-ai/skills/rea-craft/SKILL.md) | `$wenxu-ai:rea-craft` 对照原版行为和当前实现，验证授权范围内的差异。 |
 | 检查或精简提示词 | [提示词逻辑审核](wenxu-ai/skills/review-prompt-logic/SKILL.md) | `$wenxu-ai:review-prompt-logic` 找出会改变结果的条件冲突。 |
 
-项目代码审查复用代码工程评分的规则。只要评分时可单独使用评分技能。工作系统审查默认只读，聚焦流程、决策和投入产出。
+### 工程评分与审查
+
+原 `code-engineering-score` 已合并到 `wenxu-ai:project-code-review`。同一项目快照共用一份证据，按请求决定交付范围。
+
+- **筛选检查项**。请求“列出本项目适用的检查项”会保留全部 48 行并标明适用性，得分留空。
+- **评分或横评**。请求“给这个工程打分”直接在对话中返回分数或区间、覆盖度和风险。横向比较先核对评分口径。
+- **项目审查与复审**。请求“检查上线风险”会核对关键路径和阻断条件。复审沿用原发现编号，区分修复与补证。
+- **Excel 报告**。请求“生成完整的 Excel 审查报告”会交付含检查要点、评分、整改和复验记录的工作簿。依赖及输入格式见[工作簿规范](wenxu-ai/skills/project-code-review/references/report-format.md)。
+
+### 开发协作
+
+`review-prompt-logic` 只追问会改变结果且无法从上下文解决的问题。`deep-engineer` 复用已有结论，负责技术设计、实现和验证。要求持续修复或断点续做时，`iterate-until-verified` 统一判断重试和停止条件，遵守已指定的预算。重试需要新证据、新假设或条件变化。
 
 ## 目录结构
 
@@ -46,6 +56,8 @@ python3 -X utf8 tools/sync-plugin.py --check
 ```
 
 同步其他宿主时，在上述命令中追加 `--only codex,zcode,claude,kimi,kimi-code,opencode`。Claude Code 需启用插件后才能在常规会话中调用技能。
+
+从旧版升级时，工具会先核对合并后的技能，再将原版评分技能移出扫描目录并打印备份位置。自定义副本会保留并报告，`--check` 只读。
 
 修改前先读 [`AGENTS.md`](AGENTS.md) 与[项目概述](docs/ai/project-overview.md)。版本变更见[变更日志](CHANGELOG.md)。
 

@@ -7,13 +7,12 @@
 | project-packager | 探测/收集/审计发布产物；scaffold 部署脚本与 Windows 一键脚本（dev.bat 本地前台调试、start/stop.bat 服务生命周期）；bundle 单顶层 tar.gz | `scripts/release_artifacts.py` | SKILL.md + CLI detect / version / scaffold / collect / bundle / audit 子命令 | Python 3, 目标项目工具链 |
 | `agent-cast` | 调用本机编程助手出方案、评审、派活或问答，支持 ZCode 和 Kimi Code 双向协作 | `skills/agent-cast/` | `skills/agent-cast/SKILL.md` 与 `skills/agent-cast/cast.py` | Python 3.9+、Git、对应的 CLI，Windows 内置 ZCode 脚本还需 Node.js |
 | `work-system-review` | 只读审查工作流程，比较架构，设计一个七天实验 | `skills/work-system-review/` | `skills/work-system-review/SKILL.md` | 已授权的流程和结果证据 |
-| `code-engineering-score` | 筛选共用检查项，评定工程质量、风险与证据覆盖度 | `skills/code-engineering-score/` | `skills/code-engineering-score/SKILL.md` | 随附评分模型、检查项库与校准案例 |
-| `project-code-review` | 项目级代码审查与 Excel 报告 | `skills/project-code-review/` | `skills/project-code-review/SKILL.md` | code-engineering-score、Node.js、@oai/artifact-tool |
-| `deep-engineer` | 分级组织复杂开发与根因排查 | `skills/deep-engineer/` | `skills/deep-engineer/SKILL.md` | 随附规格、设计和排查参考资料 |
-| `iterate-until-verified` | 持续执行、修复与回归验证 | `skills/iterate-until-verified/` | `skills/iterate-until-verified/SKILL.md` | 按任务使用宿主的验证与等待能力 |
+| `project-code-review` | 筛选检查项、工程评分与横评、项目审查、上线评审和整改复审 | `skills/project-code-review/` | [审查与评分](../../skills/project-code-review/SKILL.md) | 内置评分模型、检查项库、原表映射和校准案例，Excel 生成器使用 Node.js 与 @oai/artifact-tool |
+| `deep-engineer` | 复用已确认的需求，分级组织技术设计、复杂开发、根因排查与验证 | `skills/deep-engineer/` | `skills/deep-engineer/SKILL.md` | 随附规格、设计和排查参考资料 |
+| `iterate-until-verified` | 统一管理持续执行、失败重试、恢复、整体验收与停止条件 | `skills/iterate-until-verified/` | `skills/iterate-until-verified/SKILL.md` | 按任务使用宿主的验证与等待能力 |
 | `perf-100x` | 采集基线、定位瓶颈并验证优化 | `skills/perf-100x/` | `skills/perf-100x/SKILL.md` | 可复测的指标与基准环境 |
 | `rea-craft` | 对照授权软件行为并验证差异 | `skills/rea-craft/` | `skills/rea-craft/SKILL.md` | 按场景使用授权证据、REA 或 Craft Anything |
-| `review-prompt-logic` | 审核提示词的条件冲突、歧义和遗漏 | `skills/review-prompt-logic/` | `skills/review-prompt-logic/SKILL.md` | 待审文本及用户提供的约束 |
+| `review-prompt-logic` | 审核或改写提示词，识别关键需求分歧并按需澄清 | `skills/review-prompt-logic/` | `skills/review-prompt-logic/SKILL.md` | 待审文本及用户提供的约束 |
 | doc_guard（Stop 钩子） | 只读文档影响提示；异常放行、不阻断、不自动建文档 | `scripts/doc_guard.py` + `hooks/hooks.json` | 宿主 Stop 事件（PLUGIN_ROOT 或 CLAUDE_PLUGIN_ROOT） | Python 3, git |
 | 钩子回归 | 隔离验证输入、只读边界、去重及 Windows shell 启动 | `tests/test_doc_guard.py` | unittest discover | Python 3, git；Windows shell 用例仅在 Windows 执行 |
 | 平台清单 | 向宿主声明插件名/版本/能力 | `.codex-plugin/plugin.json`、`.zcode-plugin/plugin.json` | 宿主插件加载器 | 无 |

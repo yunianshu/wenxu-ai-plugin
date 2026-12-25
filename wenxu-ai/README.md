@@ -2,7 +2,7 @@
 
 ## Project overview
 
-`wenxu-ai` 提供 12 个技能，覆盖项目文档、Archify 图表、打包部署、代码审查、协作和工程验证。各技能的入口、职责和依赖见[模块地图](docs/ai/module-map.md)。
+`wenxu-ai` 提供 11 个技能，覆盖项目文档、Archify 图表、打包部署、工程评分与代码审查、协作和工程验证。各技能的入口、职责和依赖见[模块地图](docs/ai/module-map.md)。
 
 ## Technology
 
@@ -11,6 +11,10 @@
 ## Quick start
 
 在 Codex、ZCode 或 Claude Code 中安装并启用插件后，使用完整调用名，例如 `wenxu-ai:project-doc-manager`、`wenxu-ai:project-diagrams` 或 `wenxu-ai:project-packager`。Kimi CLI、Kimi Code 和 OpenCode 使用同步目录中的短名，例如 `project-packager`。
+
+工程评分已并入 [`wenxu-ai:project-code-review`](skills/project-code-review/SKILL.md)。可以只筛选检查项、在对话中打分或横评、审查上线风险、复核整改，也可以要求导出 [Excel 报告](skills/project-code-review/references/report-format.md)。同一快照的评分和审查共用证据。
+
+开发任务中，`review-prompt-logic` 处理会改变结果的需求分歧。`deep-engineer` 复用已确认的要求，负责设计、实现与验证。持续推进时由 `iterate-until-verified` 根据证据、验收条件和剩余预算决定重试或停止。
 
 在仓库根目录检查文档引用。
 

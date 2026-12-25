@@ -19,7 +19,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `wenxu-ai/skills/` | 12 个插件技能 |
+| `wenxu-ai/skills/` | 11 个插件技能，工程评分与项目审查共用 `project-code-review` 入口 |
 | `wenxu-ai/scripts/` | Python 命令、检查与回收策略、钩子实现 |
 | `wenxu-ai/hooks/hooks.json` | Stop 在收尾前检查文档影响 |
 | `wenxu-ai/CHANGELOG.md` | 插件变更日志 |

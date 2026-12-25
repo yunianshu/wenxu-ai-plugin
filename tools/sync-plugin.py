@@ -28,9 +28,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 PLUGIN = REPO / "wenxu-ai"
-SKILLS = sorted(p.name for p in PLUGIN.glob("skills/*") if p.is_dir())
+SKILLS = sorted(p.parent.name for p in PLUGIN.glob("skills/*/SKILL.md"))
 IGNORED = {".git", "__pycache__", ".DS_Store"}
 HOME = Path.home()
+OLD_SCORE = "code-engineering-score"
+# 合并前的六个文件，按开发指南的目录摘要算法核对完整 SHA-256。
+OLD_SCORE_DIGEST = "065b583da6ff8b22ba054416b6eb6399ec5620b5082ef4ae4a34ba3b0b912370"
 
 
 def sha256(path: Path) -> str:
@@ -83,6 +86,39 @@ def backup(root: Path, host: str, files: list[Path]):
         if f.exists():
             shutil.copy2(f, dest / f.name)
     return dest
+
+
+def archive_merged_score(skills: Path, backup_root: Path, host: str):
+    """仅归档已被项目审查取代的原版评分技能，保留所有自定义副本。"""
+    old = skills / OLD_SCORE
+    if OLD_SCORE in SKILLS or not os.path.lexists(old):
+        return
+    root = skills.resolve(strict=True)
+    source = root / OLD_SCORE
+    if (root != skills.parent.resolve(strict=True) / skills.name or skills.is_symlink()
+            or not source.is_dir() or source.is_symlink() or source.resolve(strict=True) != source):
+        raise ValueError(f"保留异常评分技能路径 {old}")
+    review = "project-code-review"
+    if review not in SKILLS or diff_tree(tree_state(PLUGIN / "skills" / review), root / review):
+        raise ValueError("项目审查技能尚未完整同步，保留旧评分技能")
+    manifest = hashlib.sha256()
+    for path in sorted(source.rglob("*"), key=lambda p: p.relative_to(source).as_posix()):
+        if path.is_symlink() or path.resolve(strict=True) != path:
+            raise ValueError(f"旧评分技能含链接，保留 {old}")
+        if path.is_dir():
+            continue
+        if not path.is_file() or path.stat().st_size > 1024 * 1024:
+            raise ValueError(f"旧评分技能含未知文件，保留 {old}")
+        digest = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        manifest.update(f"{digest}  {path.relative_to(source).as_posix()}\n".encode("utf-8"))
+    if manifest.hexdigest() != OLD_SCORE_DIGEST:
+        raise ValueError(f"旧评分技能与合并前版本不一致，保留 {old}")
+    parent = backup_root.resolve(strict=True)
+    dest = backup(parent, host, []) / OLD_SCORE
+    if dest.resolve() != dest or dest.exists() or root in dest.parents:
+        raise ValueError(f"评分技能归档路径异常 {dest}")
+    source.rename(dest)
+    print(f"  已归档旧评分技能 {dest}")
 
 
 def plugin_state(adapted: dict[str, str] | None = None) -> dict[str, str]:
@@ -189,6 +225,7 @@ class Zcode:
         if not self.cli("validate", str(PLUGIN)).get("ok"):
             raise ValueError("ZCode 插件源校验失败")
         sync_tree(PLUGIN, self.marketplace)
+        archive_merged_score(self.marketplace / "skills", self.root, self.id)
         if diff_tree(tree_state(PLUGIN), self.marketplace):
             raise ValueError("ZCode 市场副本与源码不一致，保留额外文件并暂停安装")
         if listing.get("version") != self.version:
@@ -277,6 +314,7 @@ class Claude:
             self.bump_version()
         backup(self.root, self.id, [self.registry])
         sync_tree(PLUGIN, self.marketplace)
+        archive_merged_score(self.marketplace / "skills", self.root, self.id)
         self._write_adapted(self.marketplace)
         cache_dir = self.cache_base / self.version
         sync_tree(PLUGIN, cache_dir)
@@ -347,6 +385,7 @@ class Codex:
         # 宿主 add 会刷新本地插件缓存；随后 verify 核对真实缓存内容。
         # 不依赖可选技能，也不为了同步文件修改仓库版本或宿主信任记录。
         sync_tree(PLUGIN, target)
+        archive_merged_score(target / "skills", HOME / ".codex/plugins", self.id)
         print(self.cli("add", self.plugin_id).strip())
 
     def verify(self) -> list[str]:
@@ -375,9 +414,12 @@ class SkillHost:
         self.root.mkdir(parents=True, exist_ok=True)
         for name in SKILLS:
             sync_tree(PLUGIN / "skills" / name, self.root / name)
+        archive_merged_score(self.root, self.root.parent, self.id)
 
     def verify(self) -> list[str]:
         problems = []
+        if OLD_SCORE not in SKILLS and os.path.lexists(self.root / OLD_SCORE):
+            problems.append(f"旧评分技能仍在扫描目录 {self.root / OLD_SCORE}")
         for name in SKILLS:
             problems += [f"{name}: {p}" for p in diff_tree(tree_state(PLUGIN / "skills" / name), self.root / name)]
         return problems

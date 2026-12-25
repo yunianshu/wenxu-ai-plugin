@@ -12,7 +12,7 @@
 
 技能源码位于 `wenxu-ai/skills/`，每个技能目录都有一个 SKILL.md 入口。插件使用 `wenxu-ai:` 命名空间，例如 `wenxu-ai:project-packager`。将技能的界面元数据、参考资料、脚本和评估用例放在同一目录下。
 
-项目代码审查从同一插件的 `code-engineering-score` 技能读取检查项库。Excel 生成器还依赖 Node.js 和 @oai/artifact-tool，见[报告结构](../../wenxu-ai/skills/project-code-review/references/report-format.md)。
+`project-code-review` 在[参考资料目录](../../wenxu-ai/skills/project-code-review/references/)内维护[工程评分模型](../../wenxu-ai/skills/project-code-review/references/scoring-model-v1.md)、检查项库、原表映射和校准案例。Excel 生成器直接读取规则表，依赖 Node.js 和 @oai/artifact-tool，见[报告结构](../../wenxu-ai/skills/project-code-review/references/report-format.md)。调整表格列、权重或编号时运行工作簿回归测试。
 
 变更日志的目录摘要用于区分未发布快照。以单个技能或插件的根目录为准，跳过 .git 和 __pycache__，将文件内容的 CRLF 归一为 LF 后计算 SHA-256。按正斜杠相对路径升序排列，每行写入小写十六进制摘要、两个空格、相对路径和 LF。对整份 UTF-8 清单计算 SHA-256，取前 12 位。精确恢复以完整文件和 Git 历史为准。
 
@@ -38,5 +38,7 @@ Codex 从 CLI 获取 wenxu-ai@personal 的实际本地源路径，复制完整�
 ## Skills 来源
 
 从旧版独立安装迁移时，先同步新插件，再将本仓库的旧 `wenxu-<技能名>` 目录移到宿主扫描范围之外留档。改动后检查技能列表和实际加载路径。
+
+旧版 `code-engineering-score` 并入 `project-code-review` 后，分发工具先校验新技能，再按完整目录摘要核对旧版。仅匹配原版 `065b583da6ff` 的目录会移到宿主扫描范围外的备份目录，目录名以 `backup-sync-` 开头，完整路径见同步输出。内容有变动或含链接时保留并报告。`--check` 不归档，检查当前市场、安装缓存及已选技能目录是否仍有旧入口。
 
 插件源码内不得包含本机备份、密钥或运行时缓存。变更以源码为准，经分发进入宿主；项目文档与插件文档分别维护其所属范围。

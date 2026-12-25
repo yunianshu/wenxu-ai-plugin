@@ -3,33 +3,6 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const dimensions = {
-  A: '架构与可维护性', C: '功能与数据正确性', S: '安全与数据保护',
-  T: '测试与质量保障', R: '可靠性与运行效率', E: '工程交付与治理',
-};
-const profiles = {
-  '服务端/API': [20, 20, 20, 15, 15, 10],
-  '客户端': [20, 20, 20, 20, 10, 10],
-  '库/SDK': [25, 25, 15, 20, 5, 10],
-  'CLI/研发工具': [20, 20, 15, 20, 15, 10],
-  '数据工程': [15, 25, 20, 15, 15, 10],
-};
-const criteria = {
-  A1: '架构边界与依赖方向', A2: '模块化、复用与耦合', A3: '可读性、复杂度与项目约定', A4: '可演进性与技术债治理',
-  C1: '核心业务流程正确性', C2: '输入边界与错误语义', C3: '数据一致性与并发正确性', C4: '接口、协议与数据兼容',
-  S1: '身份认证、授权与隔离', S2: '输入输出与执行安全', S3: '敏感数据与密钥保护', S4: '依赖、配置与供应链安全',
-  T1: '关键路径与回归测试', T2: '负向、边界与测试有效性', T3: '构建、测试与扫描证据',
-  R1: '异常恢复与韧性', R2: '可观测性与运行诊断', R3: '性能、容量与资源边界',
-  E1: '构建、发布、迁移与回滚', E2: '变更治理与工程责任',
-};
-const form = {
-  12: '编码标准', 13: '模块划分、函数≤80行、圈复杂度≤15', 14: '重复代码与公共逻辑', 15: '资源有效利用',
-  17: '关键注释与代码一致', 18: '接口、配置及环境说明', 19: '调试、无用依赖及占位代码',
-  21: '变量命名与类型', 22: '冗余变量与未初始化使用', 24: '循环、分支及嵌套', 25: '常见条件在分支链中的顺序',
-  26: '空、零、越界、负数和极大值', 27: '循环终止及下标', 29: '输出赋值、空指针及未定义引用',
-  30: '资源释放', 31: '文件、网络及外部数据校验', 33: '外部依赖的超时、重试及错误处理',
-  34: '异常捕获、处理和恢复', 35: 'API、库和函数真实且版本匹配', 36: '依赖版本一致及变更授权',
-};
 const textIsPresent = (value) => typeof value === 'string' && value.trim().length > 0;
 const integerBetween = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
 const scoreStatus = (value) => Array.isArray(value) ? '区间' : (typeof value === 'number' ? '已评分' : value);
@@ -39,22 +12,67 @@ function requireValue(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-// 从配套评分技能读取唯一的检查项库，按原顺序保留所有行。
+// 直接读取技能内的规则表，避免对话评分和工作簿分别维护权重、名称。
+const references = new URL('../references/', import.meta.url);
+
+function readTable(source, firstColumn) {
+  const lines = source.split(/\r?\n/).map(line => line.trim());
+  const cells = line => line.slice(1, -1).split('|').map(cell => cell.trim());
+  const start = lines.findIndex(line => line.startsWith('|') && cells(line)[0] === firstColumn);
+  requireValue(start >= 0 && lines[start + 1]?.startsWith('|'), '找不到规则表 ' + firstColumn);
+  const headers = cells(lines[start]);
+  const rows = [];
+  for (const line of lines.slice(start + 2)) {
+    if (!line.startsWith('|')) break;
+    const row = cells(line);
+    requireValue(line.endsWith('|') && row.length === headers.length, firstColumn + ' 表列数有误');
+    rows.push(row);
+  }
+  return { headers, rows };
+}
+
+const model = await fs.readFile(new URL('scoring-model-v1.md', references), 'utf8');
+const dimensionSpecs = readTable(model, '维度').rows.filter(([name]) => name !== '合计');
+const dimensions = Object.fromEntries(dimensionSpecs.map(([name, id]) => [id, name]));
+const criteriaRows = readTable(model, '编号').rows;
+const criteria = Object.fromEntries(criteriaRows.map(([id, name]) => [id, name]));
+requireValue(model.includes('工程评分模型 V1.2') && dimensionSpecs.length === 6
+  && Object.keys(dimensions).join('') === 'ACSTRE' && Object.values(dimensions).every(textIsPresent)
+  && criteriaRows.length === 20 && Object.keys(criteria).length === 20
+  && dimensionSpecs.every(([, , count]) => integerBetween(Number(count), 1, 9))
+  && dimensionSpecs.flatMap(([, id, count]) => Array.from({ length: Number(count) }, (_, i) => id + (i + 1)))
+    .join() === Object.keys(criteria).join()
+  && Object.values(criteria).every(textIsPresent), '工程评分模型 V1.2 的维度或评分项有误');
+
+const profileTable = readTable(model, 'Profile');
+const profiles = Object.fromEntries(profileTable.rows.map(([name, , ...weights]) => [name, weights.map(Number)]));
+requireValue(profileTable.headers.slice(2).join() === Object.keys(dimensions).join()
+  && profileTable.rows.length === 5 && Object.keys(profiles).length === 5
+  && profileTable.rows.every(([name, , ...weights]) => name && weights.every(w => /^\d+$/.test(w))
+    && profiles[name].reduce((sum, weight) => sum + weight, 0) === 100),
+  '工程评分模型的 Profile 列顺序、名称或权重有误');
+
+const mapping = await fs.readFile(new URL('ai-code-review-checklist.md', references), 'utf8');
+const formRows = readTable(mapping, '原表行').rows;
+const form = Object.fromEntries(formRows.map(([id, name]) => [id, name]));
+requireValue(formRows.length === 20 && Object.keys(form).length === 20
+  && formRows.every(([id, name]) => /^\d+$/.test(id) && name)
+  && [33, 34, 35, 36].every(id => Object.hasOwn(form, id)), 'AI 辅助版评审表的行号或检查点有误');
+
 async function loadLibrary() {
-  const file = new URL('../../code-engineering-score/references/project-scoring-criteria.md', import.meta.url);
+  const file = new URL('project-scoring-criteria.md', references);
   const source = await fs.readFile(file, 'utf8');
-  const rows = source.split(/\r?\n/).filter(line => /^\| [ACSTRE]\d-\d{2} \|/.test(line))
-    .map(line => line.split('|').slice(1, -1).map(cell => cell.trim()));
+  const rows = readTable(source, '编号').rows;
   const ids = new Set(rows.map(([id]) => id));
   const groups = [...new Set(rows.map(([id]) => id.split('-')[0]))];
   requireValue(source.includes('检查项库 V1.0') && rows.length === 48 && ids.size === rows.length
     && groups.join() === Object.keys(criteria).join()
     && rows.every(([id, name, , standard], index) => {
       const [group, ordinal] = id.split('-');
-      return name && standard && Number(ordinal) <= 5 && (Number(ordinal) === 1
+      return /^[ACSTRE]\d-0[1-5]$/.test(id) && name && standard && (Number(ordinal) === 1
         || rows[index - 1]?.[0] === group + '-0' + (Number(ordinal) - 1));
     }),
-    '检查项库不符合 V1.0，请核对配套 code-engineering-score 的版本和完整性');
+    '检查项库不符合 V1.0，请核对本技能 references 中的版本和完整性');
   return rows;
 }
 

@@ -1,4 +1,5 @@
 """分发回归仅操作临时插件树；宿主 CLI 响应在边界替换。"""
+import hashlib
 import importlib.util
 import json
 import os
@@ -13,6 +14,52 @@ from unittest.mock import Mock, patch
 spec = importlib.util.spec_from_file_location("sync_plugin", Path(__file__).resolve().parents[1] / "sync-plugin.py")
 sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
+
+
+class ScoreMigrationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="评分迁移 ")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.host = sync.SkillHost("kimi", root / "kimi/skills")
+        self.old = self.host.root / sync.OLD_SCORE
+        self.old.mkdir(parents=True)
+        (self.old / "SKILL.md").write_bytes(b"old\r\n")
+        digest = hashlib.sha256(b"old\n").hexdigest()
+        manifest = hashlib.sha256(f"{digest}  SKILL.md\n".encode()).hexdigest()
+        plugin = root / "wenxu-ai"
+        new = plugin / "skills/project-code-review"
+        new.mkdir(parents=True)
+        (new / "SKILL.md").write_bytes(b"review")
+        for p in (patch.object(sync, "PLUGIN", plugin), patch.object(sync, "SKILLS", [new.name]),
+                  patch.object(sync, "OLD_SCORE_DIGEST", manifest)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_check_is_read_only_and_update_archives_once(self):
+        before = sync.tree_state(self.host.root.parent)
+        self.assertTrue(any(sync.OLD_SCORE in msg for msg in self.host.verify()))
+        self.assertEqual(sync.tree_state(self.host.root.parent), before)
+        self.host.sync()
+        self.assertFalse(self.old.exists())
+        self.assertEqual(self.host.verify(), [])
+        self.host.sync()
+        copies = list(self.host.root.parent.glob(f"backup-sync-*/{sync.OLD_SCORE}/SKILL.md"))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].read_bytes(), b"old\r\n")
+
+    def test_unrecognized_contents_stay_in_place(self):
+        (self.old / "custom.md").write_bytes(b"local")
+        before = sync.tree_state(self.old)
+        with self.assertRaisesRegex(ValueError, "不一致"):
+            self.host.sync()
+        self.assertEqual(sync.tree_state(self.old), before)
+        self.assertTrue(any(sync.OLD_SCORE in msg for msg in self.host.verify()))
+
+    def test_incomplete_replacement_does_not_retire_score(self):
+        with self.assertRaisesRegex(ValueError, "尚未完整同步"):
+            sync.archive_merged_score(self.host.root, self.host.root.parent, self.host.id)
+        self.assertTrue((self.old / "SKILL.md").exists())
 
 
 class CodexSyncTests(unittest.TestCase):

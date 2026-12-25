@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "wenxu-ai/skills/project-code-review/scripts/render-review.mjs"
-LIBRARY = ROOT / "wenxu-ai/skills/code-engineering-score/references/project-scoring-criteria.md"
+LIBRARY = SCRIPT.parents[1] / "references/project-scoring-criteria.md"
 IDS = re.findall(r"^\| ([ACSTRE]\d-\d{2}) \|", LIBRARY.read_text(encoding="utf-8"), re.M)
 RUNTIME = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/node"
 MODULES = Path(os.environ.get("CODEX_NODE_MODULES", RUNTIME / "node_modules"))
@@ -50,11 +50,11 @@ def read_sheets(file):
 
 @unittest.skipUnless(NODE, "需要 Node.js")
 class ReviewReportTests(unittest.TestCase):
-    def render(self, scopes, phase="final", error=None):
+    def render(self, scopes, phase="final", error=None, script=SCRIPT):
         with tempfile.TemporaryDirectory(prefix="评审报告 ") as directory:
             data, out = Path(directory) / "data.json", Path(directory) / "result.xlsx"
             data.write_text(json.dumps(dict(phase=phase, date="2026-01-01", scopes=scopes)), encoding="utf-8")
-            proc = subprocess.run([NODE, str(SCRIPT), str(data), str(out), str(MODULES)],
+            proc = subprocess.run([NODE, str(script), str(data), str(out), str(MODULES)],
                                   capture_output=True, encoding="utf-8", timeout=90)
             if error:
                 self.assertNotEqual(proc.returncode, 0)
@@ -63,6 +63,30 @@ class ReviewReportTests(unittest.TestCase):
                 return
             self.assertEqual(proc.returncode, 0, proc.stderr[-1000:])
             return read_sheets(out)
+
+    def test_rejects_inconsistent_model_weights(self):
+        with tempfile.TemporaryDirectory(prefix="独立审查技能 ") as directory:
+            skill = shutil.copytree(SCRIPT.parents[1], Path(directory) / "project-code-review")
+            model = skill / "references/scoring-model-v1.md"
+            before = model.read_text(encoding="utf-8")
+            model.write_text(before.replace("| 20 | 20 | 20 | 15 | 15 | 10 |",
+                                            "| 21 | 20 | 20 | 15 | 15 | 10 |", 1), encoding="utf-8")
+            self.render([scope()], error="权重有误", script=skill / "scripts" / SCRIPT.name)
+
+    @unittest.skipUnless(HAS_LIBRARY, "需工作区 @oai/artifact-tool，可设置 CODEX_NODE_MODULES")
+    def test_standalone_skill_uses_its_own_model_for_workbook(self):
+        with tempfile.TemporaryDirectory(prefix="独立审查技能 ") as directory:
+            skill = shutil.copytree(SCRIPT.parents[1], Path(directory) / "project-code-review")
+            model = skill / "references/scoring-model-v1.md"
+            modified = model.read_text(encoding="utf-8").replace("架构边界与依赖方向", "校准用架构项", 1)
+            model.write_text(modified.replace("| 20 | 20 | 20 | 15 | 15 | 10 |",
+                                              "| 24 | 16 | 20 | 15 | 15 | 10 |", 1), encoding="utf-8")
+            example = scope()
+            example["items"]["A1-01"]["value"] = 0
+            sheets = self.render([example], script=skill / "scripts" / SCRIPT.name)
+            self.assertEqual(sheets["维度评分"]["E6"], 24)
+            self.assertEqual(sheets["工程明细"]["E6"], "校准用架构项")
+            self.assertEqual(sheets["审查结论"]["C8"], "94.0")
 
     def test_rejects_incomplete_inconsistent_or_invalid_scores(self):
         self.assertEqual(len(set(IDS)), 48)
