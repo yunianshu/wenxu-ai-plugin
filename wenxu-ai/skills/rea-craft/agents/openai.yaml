@@ -1,0 +1,4 @@
+interface:
+  display_name: "REA 与 Craft Anything 对照验证"
+  short_description: "从原版证据定位差异，在授权项目中改进并复验界面与业务流程"
+  default_prompt: "用 $rea-craft 对照原版和现有实现，改进最有证据的只读流程并记录验证结果。"

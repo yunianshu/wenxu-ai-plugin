@@ -2,7 +2,7 @@
 
 ## 目的
 
-托管并管理面向 AI 编程助手的插件（skills / scripts / hooks 及平台清单），作为插件内容与元数据的集中工作区。当前托管 1 个插件：`ai-project-steward`（v0.1.0，作者 Wenxu）。
+集中托管 AI 编程助手插件及其技能的源码、使用说明和版本记录。具体入口与依赖见[模块地图](module-map.md)。
 
 ## 用户与角色
 
@@ -10,18 +10,20 @@
 
 ## 核心流程
 
-待确认。当前无插件管理相关的自动化流程（新增/淘汰、校验、分发均未定义）。
+- 插件由 `tools/sync-plugin.py` 同步并验证 Codex 和 ZCode，支持只读校验和显式选择其他宿主。操作范围限于 `wenxu-ai/`。
+- 技能及其配套文件位于 `wenxu-ai/skills/`，随同一插件同步。
 
 ## 范围内
 
 - 托管与组织插件目录内容。
-- 维护插件的平台清单元数据（`ai-project-steward/.codex-plugin/`、`ai-project-steward/.zcode-plugin/`）。
+- 维护插件技能及其配套资源，在根变更日志记录版本变化。
+- 维护插件的平台清单元数据（`wenxu-ai/.codex-plugin/`、`wenxu-ai/.zcode-plugin/`）。
 - 维护本仓库的 AI 可读文档（`docs/ai/`、`AGENTS.md`）。
 
 ## 范围外
 
-待确认。推测包括：插件的业务逻辑与自身上下游发布流程（这些能力由 `ai-project-steward/` 内部的 skills / scripts 提供，本仓库暂未封装独立的分发层）。
+插件和技能在被管项目中产生的业务资料、审查报告与发布产物不纳入技能源码。
 
 ## 外部依赖
 
-待确认。当前插件均为本地文件，无网络或第三方服务依赖；以 git 做版本管理，仓库已有远程 `origin`（<https://github.com/yunianshu/wenxu-ai-plugin>）。
+以 Git 管理版本。安装、运行和验证按相应宿主与技能选择依赖，详见[开发指南](development-guide.md)。

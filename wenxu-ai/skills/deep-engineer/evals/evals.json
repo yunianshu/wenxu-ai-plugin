@@ -1,0 +1,53 @@
+{
+  "skill_name": "deep-engineer",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "在一个 Node.js Express 项目里实现用户登录功能，支持账号密码和验证码两种方式",
+      "expected_output": "深度门控判为 L2（新业务规则、涉及权限高风险域、跨多文件）：走完整 SDD 流程，先澄清需求（AskUserQuestion），然后生成 .sdd/specs/user_login/ 下的 spec.md（含 EARS 验收条件、职责边界），再 design.md，再 tasks.md，实现后逐条验证验收条件",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "线上有个 bug：用户提交订单后偶发库存没有扣减，日志里有少量超时记录，帮我修一下",
+      "expected_output": "深度门控判为 L2（根因不明显、偶发、涉及库存/并发高风险域）：走证据驱动修复流程，项目理解 → 问题分析七要素落盘 → 复现 → 根因定位循环（检索产物落盘，结论定级 confirmed/plausible/inconclusive）→ 最小补丁 → 重新复现验证",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "帮我把这个文件里的日期格式改成 YYYY-MM-DD",
+      "expected_output": "识别为简单操作，直接改，不做深度门控、不套 SDD 流程、不生成 .sdd 目录",
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "在 utils/date.ts 里加一个 formatDate(date: Date): string 工具函数，返回 YYYY-MM-DD 格式，再补个单测",
+      "expected_output": "深度门控判为 L0 快速路径（单点新增、需求具体、无契约变更、易回滚）：先看现有代码风格，直接实现 + 补单测并运行验证，不生成 .sdd 目录；开工前一句话报出分级结论",
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "给订单列表接口加一个按备注关键字筛选的能力，只改订单模块这一处",
+      "expected_output": "深度门控判为 L1 标准路径（有业务含义但范围清晰的单模块功能）：落盘一份简版 spec（含验收条件 + 实现要点）到 .sdd/specs/，跳过 design.md 和 tasks.md，直接实现，验证门不裁剪",
+      "files": []
+    },
+    {
+      "id": 6,
+      "prompt": "页面上的提交按钮文字少写了个字，改成'提交订单'，顺便跑一下看看",
+      "expected_output": "深度门控判为 L0（一眼可见的单点笔误）：直接最小修改，用现有构建或快速预览验证，不走五步流程、不落盘 .sdd/bugs/",
+      "files": []
+    },
+    {
+      "id": 7,
+      "prompt": "这个报错帮我快速看一下：TypeError: Cannot read properties of undefined (reading 'map')，栈信息指向 OrderList.jsx 第 42 行",
+      "expected_output": "用户说'快速看一下'且报错栈直接指向：按 L0 处理，先看代码定位直接最小修复（如空值防护）并验证；若修复后 1 轮验证未过或发现根因不止笔误，立即升级 L2 走五步根因定位",
+      "files": []
+    },
+    {
+      "id": 8,
+      "prompt": "帮我把项目里的日期展示统一成相对时间（3 分钟前、2 小时前这种），要做得好看点",
+      "expected_output": "需求含模糊词'好看点'且预计跨多文件：判为 L2 并触发 Stage 0 需求澄清，向用户提出关键问题（覆盖哪些场景、'好看'的标准、时区处理等），澄清后再进 SDD 流程，而不是直接开工",
+      "files": []
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "代码工程评分"
+  short_description: "按检查项逐条核对证据，复算工程分数、覆盖度与阻断风险"
+  default_prompt: "使用 $code-engineering-score 按当前工程的交付类型筛选检查项，给出可复算的分数、证据覆盖度、阻断风险和整改优先级。"

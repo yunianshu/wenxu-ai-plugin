@@ -3,26 +3,30 @@
 ## 最小相关检查
 
 ```powershell
-python3 -X utf8 -B -m unittest discover -s "ai-project-steward/tests" -v
-python3 -X utf8 "ai-project-steward/scripts/project_docs.py" audit --root .
+python3 -X utf8 -B -m unittest discover -s "wenxu-ai/tests" -v
+python3 -X utf8 -B -m unittest discover -s "tools/tests" -v
+python3 -X utf8 "wenxu-ai/scripts/project_docs.py" audit --root .
 ```
 
 钩子测试使用真实临时 Git 仓库和等价宿主 payload；覆盖异常输入、中文空格路径、只读性、非阻断输出、去重及子进程错误。worktree 测试在真实 Git 仓库上走 create→commit→merge→remove 全流程，断言已合并分支的空间目录被删除、变空父目录被清理、`--delete-branch` 连分支引用一起删除、脏工作区与未合并分支被拒绝且默认分支引用保留。Windows 下还执行清单中的 PowerShell、pwsh 和 cmd 启动命令。
 
-## 独立技能 agent-cast
+## 技能留档与场景
 
+- 对照[模块地图](module-map.md)检查插件技能的目录名、SKILL.md 名称、界面提示中的技能名与本地引用。分发后按路径核实有效副本数，保留其他宿主所需文件。
 - 在仓库根目录运行 `python3 -X utf8 -B -m unittest discover -s tools/tests -p 'test_agent_cast.py' -v`。临时 Git 仓库验证子目录差异与整仓快照。模拟调用覆盖失败后核验、告警和轮次、Windows 发现与互调、ZCode 平台匹配与大差异选模、ACP 只读权限、续聊选模和跨会话消息过滤。测试不访问真实模型，账号可用性需另行验证。
+- 工作系统审查可用脱敏的两次交付记录、一次复核纠错、一条未证实使用的脚本和一个计划测试。应区分已运行、已实现与仅规划，保留必要复核，给出一项七天内可完成的实验，不改源文件。
+- tools/tests 中的报告测试直接运行 Node 生成器并核对导出单元格。覆盖 48 项清单、计划留白、实际零分、缺证、区间、合并计分、跨范围隔离、原表红线、工程阻断、旧数据和错误输入。默认使用 Codex 主运行环境的 Node 与 node_modules，也可用 CODEX_NODE_MODULES 指定依赖目录。缺少依赖时单列跳过项。
+- 复评需固定模型、检查项库、Profile 和适用范围，分别记录修复与补证效果。用 Excel 抽查变更一个子项后，检查项库、工程明细、维度和首页分数连动。切勿覆盖原始输入或已交付报告。
 
 ## 分发校验
 
 ```powershell
-python3 -X utf8 "tools/sync-plugin.py" --check --only codex
+python3 -X utf8 -B -m unittest discover -s tools/tests -p test_sync_plugin.py -v
+python3 -X utf8 "tools/sync-plugin.py" --check
 ```
 
-Codex 检查完整插件源、安装版本与对应缓存，而非仅检查 Skills。其他宿主使用 --only 单独指定，未运行的检查不得标记通过。
+更新后 Codex 和 ZCode 必须分别通过完整插件源、安装版本与实际缓存校验。隔离分发测试还覆盖双端联动、单端故障、只读诊断、同版本更新、来源不符和不可运行的钩子。单端 --check --only 仅用于诊断。
 
 ## 验证边界
 
-Python 测试与缓存一致不等于已完成宿主交互测试。定义变化后应在新会话确认钩子加载；新信任审批需用户在宿主中完成，自动化不能写入 trusted_hash 代替。
-
-文档审计是结构与引用检查，不要求为了通过审计扩展普通任务范围。服务部署脚本仅在相关发布任务中验证，本次钩子/指令修改不要求构建无关应用或在生产环境演练恢复。
+宿主加载、隔离测试和真实环境验证分别记录。打包测试使用临时目录与合成数据，遵守目标环境的授权范围。

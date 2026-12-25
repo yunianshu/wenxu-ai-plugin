@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Sync the ai-project-steward plugin to every local AI CLI host and verify the result.
+"""Sync the wenxu-ai plugin to every local AI CLI host and verify the result.
 
 Hosts:
-  zcode   full plugin: marketplace copy + versioned cache + installed_plugins.json
+  zcode   本地市场 + ZCode CLI 更新安装缓存，核对加载路径和可运行钩子
   claude  full plugin: marketplace copy (+ .claude-plugin manifest) + versioned cache + registry
   codex   完整插件同步到 CLI 确认的本地源，再通过 codex plugin add 更新版本缓存
-  kimi    the four skills copied into ~/.kimi/skills/<name>
-  agents  the four skills copied into ~/.agents/skills/<name> (shared skill dir read by ZCode and friends)
+  kimi    the plugin skills copied into ~/.kimi/skills/<name>
+  kimi-code  the plugin skills copied into ~/.kimi-code/skills/<name>
+  opencode  the plugin skills copied into the OpenCode user skills directory
+  agents  the plugin skills copied into ~/.agents/skills/<name> (shared skill dir read by ZCode and friends)
 
 Usage:
-  python3 tools/sync-plugin.py            # sync changed content to all hosts, then verify
-  python3 tools/sync-plugin.py --check    # verify only, no writes
-  python3 tools/sync-plugin.py --only claude,codex
+  python3 tools/sync-plugin.py            # 更新 Codex 和 ZCode 并逐端验证
+  python3 tools/sync-plugin.py --check    # 只读复核双端
+  python3 tools/sync-plugin.py --check --only zcode
 """
 from __future__ import annotations
 import argparse
@@ -25,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PLUGIN = REPO / "ai-project-steward"
+PLUGIN = REPO / "wenxu-ai"
 SKILLS = sorted(p.name for p in PLUGIN.glob("skills/*") if p.is_dir())
 IGNORED = {".git", "__pycache__", ".DS_Store"}
 HOME = Path.home()
@@ -107,66 +109,131 @@ def smoke_checks(root: Path) -> list[str]:
 class Zcode:
     id = "zcode"
     root = HOME / ".zcode/cli/plugins"
+    plugin_id = "wenxu-ai@local-project-docs"
 
     def __init__(self):
-        self.marketplace = self.root / "marketplaces/local-project-docs/ai-project-steward"
-        self.marketplace_json = self.root / "marketplaces/local-project-docs/marketplace.json"
-        self.cache_base = self.root / "cache/local-project-docs/ai-project-steward"
+        self.marketplace = self.root / "marketplaces/local-project-docs/wenxu-ai"
+        self.marketplace_json = self.marketplace.parent / "marketplace.json"
+        self.cache_base = self.root / "cache/local-project-docs/wenxu-ai"
         self.registry = self.root / "installed_plugins.json"
-        self.version = read_json(PLUGIN / ".codex-plugin/plugin.json")["version"]
+        self.version = read_json(PLUGIN / ".zcode-plugin/plugin.json")["version"]
 
-    def needs_update(self) -> bool:
-        return bool(diff_tree(tree_state(PLUGIN), self.marketplace))
+    @staticmethod
+    def command() -> list[str]:
+        if os.name != "nt":
+            return ["zcode"]
+        # Windows 自定义安装目录可能不在 PATH 中，避免误启动同名桌面程序。
+        import winreg
 
-    def bump_version(self) -> str:
-        manifest = PLUGIN / ".codex-plugin/plugin.json"
-        data = read_json(manifest)
-        data["version"] = "0.1.0+codex." + datetime.now().strftime("%Y%m%d%H%M%S")
-        manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        self.version = data["version"]
-        print(f"  repo .codex-plugin stamp bumped -> {self.version} (commit this change)")
-        return self.version
+        uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                try:
+                    with winreg.OpenKey(hive, uninstall, 0, winreg.KEY_READ | view) as apps:
+                        for index in range(winreg.QueryInfoKey(apps)[0]):
+                            try:
+                                with winreg.OpenKey(apps, winreg.EnumKey(apps, index)) as app:
+                                    name = winreg.QueryValueEx(app, "DisplayName")[0]
+                                    if name.casefold().split(" ", 1)[0] != "zcode":
+                                        continue
+                                    path = Path(winreg.QueryValueEx(app, "InstallLocation")[0]) / "resources/glm/zcode.cjs"
+                                    if path.is_absolute() and path.is_file():
+                                        return ["node", str(path)]
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+        shim = shutil.which("zcode.cmd")
+        if not shim:
+            raise RuntimeError("找不到 ZCode CLI，无法验证宿主加载结果")
+        return [shim]
+
+    def cli(self, *args):
+        result = subprocess.run([*self.command(), "plugins", *args, "--json"], capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=120)
+        if result.returncode:
+            raise RuntimeError(f"ZCode plugins {args[0]} 失败，退出码 {result.returncode}")
+        return json.loads(result.stdout)
+
+    def local_entry(self):
+        entries = [p for p in read_json(self.registry)["plugins"] if p["id"] == self.plugin_id]
+        if len(entries) != 1:
+            raise ValueError("ZCode 本地插件登记缺失或重复")
+        entry = entries[0]
+        # ZCode 原生更新会把登记中的绝对目录源规范化为市场内相对路径。
+        source = entry.get("source")
+        if isinstance(source, dict) and source.get("source") == "directory":
+            source = Path(source.get("path", "")).resolve()
+        elif source == "./wenxu-ai" and entry.get("marketplace") == "local-project-docs":
+            source = (self.marketplace.parent / source).resolve()
+        if not self.marketplace.is_dir() or source != self.marketplace.resolve():
+            raise ValueError("ZCode 登记的插件源与本地市场不符")
+        return entry
+
+    def catalog(self):
+        markets = read_json(self.root / "known_marketplaces.json")["marketplaces"]
+        sources = [m["source"] for m in markets if m["name"] == "local-project-docs"]
+        if (len(sources) != 1 or not isinstance(sources[0], dict) or sources[0].get("source") != "directory"
+                or Path(sources[0]["path"]).resolve() != self.marketplace.parent.resolve()):
+            raise ValueError("ZCode 实际登记的本地市场路径不匹配")
+        catalog = read_json(self.marketplace_json)
+        matches = [p for p in catalog["plugins"] if p["name"] == PLUGIN.name]
+        if (catalog["name"] != "local-project-docs" or len(matches) != 1
+                or matches[0].get("source") != "./wenxu-ai"):
+            raise ValueError("ZCode 本地市场目录与目标插件不匹配")
+        return catalog, matches[0]
 
     def sync(self):
-        if self.needs_update():
-            self.bump_version()
-        backup(self.root, self.id, [self.registry, self.marketplace_json])
+        self.local_entry()
+        catalog, listing = self.catalog()
+        if not self.cli("validate", str(PLUGIN)).get("ok"):
+            raise ValueError("ZCode 插件源校验失败")
         sync_tree(PLUGIN, self.marketplace)
-        cache_dir = self.cache_base / self.version
-        sync_tree(PLUGIN, cache_dir)
-        reg = read_json(self.registry)
-        entry = next(e for e in reg["plugins"] if e["id"] == "ai-project-steward@local-project-docs")
-        entry["version"] = self.version
-        entry["installPath"] = str(cache_dir)
-        entry["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        write_json(self.registry, reg)
-        mj = read_json(self.marketplace_json)
-        mj["plugins"][0]["version"] = self.version
-        write_json(self.marketplace_json, mj)
+        if diff_tree(tree_state(PLUGIN), self.marketplace):
+            raise ValueError("ZCode 市场副本与源码不一致，保留额外文件并暂停安装")
+        if listing.get("version") != self.version:
+            backup(self.root, self.id, [self.marketplace_json])
+            listing["version"] = self.version
+            write_json(self.marketplace_json, catalog)
+        # 宿主负责安装事务和登记。同版本也要刷新，不能依据版本号跳过。
+        result = self.cli("update", self.plugin_id)
+        if not result.get("ok") or result.get("pluginId") != self.plugin_id:
+            raise RuntimeError("ZCode 未确认更新目标插件")
 
     def verify(self) -> list[str]:
         expected = tree_state(PLUGIN)
-        problems = diff_tree(expected, self.marketplace) + diff_tree(expected, self.cache_base / self.version)
-        try:
-            entry = next(e for e in read_json(self.registry)["plugins"] if e["id"] == "ai-project-steward@local-project-docs")
-            if entry["version"] != self.version:
-                problems.append(f"registry version {entry['version']} != {self.version}")
-            elif not Path(entry["installPath"]).is_dir():
-                problems.append("registry installPath missing")
-        except StopIteration:
-            problems.append("registry entry missing")
-        problems += smoke_checks(self.cache_base / self.version)
+        entry = self.local_entry()
+        _, listing = self.catalog()
+        cache = self.cache_base / self.version
+        problems = diff_tree(expected, self.marketplace) + diff_tree(expected, cache)
+        if listing.get("version") != self.version or entry["version"] != self.version:
+            problems.append("ZCode 市场或登记版本与 ZCode 清单不符")
+        if Path(entry["installPath"]).resolve() != cache.resolve():
+            problems.append("ZCode 登记的实际缓存路径不匹配")
+        loaded = [p for p in self.cli("list") if p["id"] == self.plugin_id]
+        if len(loaded) != 1 or not loaded[0]["enabled"] or Path(loaded[0]["rootPath"]).resolve() != cache.resolve():
+            problems.append("ZCode 未从目标缓存启用插件")
+        else:
+            actual = loaded[0]
+            if actual.get("skillCount") != len(SKILLS) or actual.get("diagnostics"):
+                problems.append("ZCode 技能数量异常或宿主报告加载问题")
+            events = {h["event"] for h in actual.get("hookDetails", []) if h.get("runnable")}
+            declared = read_json(PLUGIN / "hooks/hooks.json")["hooks"]
+            missing = set(declared) - events
+            if missing:
+                problems.append("ZCode 未加载可运行的钩子：" + "、".join(sorted(missing)))
+        problems += smoke_checks(cache)
         return problems
 
 
 class Claude:
     id = "claude"
     root = HOME / ".claude/plugins"
-    plugin_id = "ai-project-steward@ai-project-steward"
+    plugin_id = "wenxu-ai@ai-project-steward"
 
     def __init__(self):
-        self.marketplace = self.root / "marketplaces/ai-project-steward/plugins/ai-project-steward"
-        self.cache_base = self.root / "cache/ai-project-steward/ai-project-steward"
+        self.marketplace = self.root / "marketplaces/ai-project-steward/plugins/wenxu-ai"
+        self.cache_base = self.root / "cache/ai-project-steward/wenxu-ai"
         self.registry = self.root / "installed_plugins.json"
         self.version = self._installed_version()
 
@@ -179,11 +246,11 @@ class Claude:
 
     def _adapted(self) -> tuple[str, str, str]:
         body = {
-            "name": "ai-project-steward",
+            "name": "wenxu-ai",
             "version": self.version,
             "description": read_json(PLUGIN / ".zcode-plugin/plugin.json")["description"],
             "author": {"name": "Wenxu"},
-            "keywords": ["documentation", "diagrams", "worktree", "parallel-features", "release-packaging"],
+            "keywords": ["documentation", "diagrams", "release-packaging"],
         }
         relpath = ".claude-plugin/plugin.json"
         text = json.dumps(body, ensure_ascii=False, indent=2) + "\n"
@@ -242,10 +309,11 @@ class Codex:
     """使用宿主 CLI 更新完整插件，避免技能已更新而钩子仍停留在旧缓存。"""
 
     id = "codex"
-    plugin_id = "ai-project-steward@personal"
+    plugin_id = "wenxu-ai@personal"
 
     def cli(self, *args: str) -> str:
-        executable = shutil.which("codex.cmd" if os.name == "nt" else "codex")
+        candidates = ("codex.exe", "codex.cmd", "codex") if os.name == "nt" else ("codex",)
+        executable = next((path for name in candidates if (path := shutil.which(name))), None)
         if not executable:
             raise RuntimeError("找不到 Codex CLI，不能确认或更新已安装插件")
         result = subprocess.run(
@@ -264,25 +332,20 @@ class Codex:
         entry = next((p for p in listing.get("installed", [])
                       if p.get("pluginId") == self.plugin_id), None)
         if not entry or entry.get("source", {}).get("source") != "local":
-            raise ValueError("未找到已安装的本地 ai-project-steward@personal")
+            raise ValueError("未找到已安装的本地 wenxu-ai@personal")
         return entry
 
     def source(self, entry: dict) -> Path:
         target = Path(entry["source"]["path"]).resolve()
-        if target.name != "ai-project-steward" or not target.is_dir():
+        if target.name != "wenxu-ai" or not target.is_dir():
             raise ValueError("插件源路径不符合已安装插件目录约定")
         return target
 
     def sync(self):
         entry = self.installed()
         target = self.source(entry)
-        current = read_json(PLUGIN / ".codex-plugin/plugin.json")["version"]
-        # 同一版本内容变化时用官方 helper 换缓存戳，不手改市场和信任记录。
-        if diff_tree(tree_state(PLUGIN), target) and current == entry.get("version"):
-            helper = HOME / ".codex/skills/.system/plugin-creator/scripts/update_plugin_cachebuster.py"
-            if not helper.is_file():
-                raise RuntimeError("缺少官方缓存戳 helper；请安装 plugin-creator 后重试")
-            subprocess.run([sys.executable, str(helper), str(PLUGIN)], check=True, timeout=15)
+        # 宿主 add 会刷新本地插件缓存；随后 verify 核对真实缓存内容。
+        # 不依赖可选技能，也不为了同步文件修改仓库版本或宿主信任记录。
         sync_tree(PLUGIN, target)
         print(self.cli("add", self.plugin_id).strip())
 
@@ -291,10 +354,12 @@ class Codex:
             entry = self.installed()
             expected = tree_state(PLUGIN)
             problems = diff_tree(expected, self.source(entry))
+            if entry.get("enabled") is False:
+                problems.append("Codex 插件未启用")
             version = read_json(PLUGIN / ".codex-plugin/plugin.json")["version"]
             if entry.get("version") != version:
                 problems.append(f"installed version {entry.get('version')} != {version}")
-            cache = HOME / ".codex/plugins/cache/personal/ai-project-steward" / version
+            cache = HOME / ".codex/plugins/cache/personal/wenxu-ai" / version
             problems += diff_tree(expected, cache)
             problems += smoke_checks(cache)
             return problems
@@ -318,42 +383,48 @@ class SkillHost:
         return problems
 
 
-HOSTS = [
-    Zcode(),
-    Claude(),
-    Codex(),
-    SkillHost("kimi", HOME / ".kimi/skills"),
-    SkillHost("agents", HOME / ".agents/skills"),
-]
+PRIMARY_HOSTS = ("codex", "zcode")
+HOSTS = {
+    "zcode": Zcode,
+    "claude": Claude,
+    "codex": Codex,
+    "kimi": lambda: SkillHost("kimi", HOME / ".kimi/skills"),
+    "kimi-code": lambda: SkillHost("kimi-code", HOME / ".kimi-code/skills"),
+    "opencode": lambda: SkillHost("opencode", Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "opencode/skills"),
+    "agents": lambda: SkillHost("agents", HOME / ".agents/skills"),
+}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true", help="verify only, no writes")
-    ap.add_argument("--only", help="comma-separated host filter")
+    ap.add_argument("--only", help="逗号分隔的宿主。更新 Codex 或 ZCode 时总是同步两端，--check 可单独诊断")
     args = ap.parse_args()
-    selected = [h for h in HOSTS if not args.only or h.id in args.only.split(",")]
+    selected = list(dict.fromkeys(args.only.split(","))) if args.only else list(PRIMARY_HOSTS)
+    if set(selected) - HOSTS.keys(): ap.error("--only 包含未知宿主")
+    if not args.check and any(name in PRIMARY_HOSTS for name in selected):
+        selected.extend(name for name in PRIMARY_HOSTS if name not in selected)
     failures = 0
-    for host in selected:
+    for name in selected:
         mode = "CHECK" if args.check else "SYNC"
-        print(f"[{mode}] {host.id}")
-        if args.check:
-            problems = host.verify()
-        else:
-            try:
+        print(f"[{mode}] {name}")
+        try:
+            # 分别执行并记录结果，任一端失败时仍检查另一端。
+            host = HOSTS[name]()
+            if not args.check:
                 host.sync()
-                problems = host.verify()
-            except Exception as exc:  # noqa: BLE001 - report any host failure and continue
-                problems = [f"sync error: {exc}"]
+            problems = host.verify()
+        except Exception as exc:  # noqa: BLE001 - report any host failure and continue
+            problems = [f"{mode.lower()} error: {exc}"]
         if problems:
             failures += 1
-            print(f"  FAIL {host.id}")
+            print(f"  FAIL {name}")
             for p in problems[:20]:
                 print(f"    - {p}")
             if len(problems) > 20:
                 print(f"    ... and {len(problems) - 20} more")
         else:
-            print(f"  PASS {host.id}")
+            print(f"  PASS {name}")
     print("RESULT:", "PASS" if failures == 0 else f"FAIL ({failures} host(s))")
     return 0 if failures == 0 else 1
 

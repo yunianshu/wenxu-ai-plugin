@@ -1,0 +1,4 @@
+interface:
+  display_name: "工作系统审查"
+  short_description: "对照目标与执行记录，找出可省的工作，设计一个七天内可验证的实验"
+  default_prompt: "使用 $work-system-review 只读审查我的工作系统，按证据区分运行、规划和缺口，画出现状与建议架构，按优先级选一个七天实验。"

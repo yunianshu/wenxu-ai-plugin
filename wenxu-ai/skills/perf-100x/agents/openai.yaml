@@ -1,0 +1,6 @@
+interface:
+  display_name: "系统性能优化"
+  short_description: "基于实测证据诊断性能瓶颈，验证关键路径的优化收益、业务等价性和权限边界"
+  default_prompt: "使用 $perf-100x 按当前需求诊断性能瓶颈，仅在要求实施时优化，并说明实测证据与未验证项。"
+policy:
+  allow_implicit_invocation: true

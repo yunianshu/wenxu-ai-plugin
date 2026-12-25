@@ -2,7 +2,7 @@
 
 ## 项目语境
 
-本仓库用于托管 AI 编程助手插件（skills / scripts / hooks + 平台清单）。当前托管一个插件：`ai-project-steward/`。
+本仓库托管 AI 编程助手插件 `wenxu-ai/`，技能统一维护在 `wenxu-ai/skills/`，具体职责见模块地图。
 
 相关文档：
 
@@ -14,7 +14,7 @@
 - 已知问题：`docs/ai/known-issues.md`
 - 变更日志：`CHANGELOG.md`
 
-技术栈：仓库本身无应用代码与构建链；`ai-project-steward/` 内为 Python 3 脚本与 Markdown skills。
+仓库无应用构建链。插件主要使用 Python 3 和 Markdown，部分技能使用 Node.js 脚本。
 
 ## 改动前必读
 
@@ -22,10 +22,11 @@
 
 ## 约束
 
-- `ai-project-steward/` 是**已托管的第三方插件内容**：本仓库文档只描述它，除非任务针对该插件本身，否则不要改动其内部，也不要把它当作自有业务模块重构。
+- `wenxu-ai/` 是**已托管的第三方插件内容**：本仓库文档只描述它，除非任务针对该插件本身，否则不要改动其内部，也不要把它当作自有业务模块重构。
 - `.spec-workflow/` 是 spec-workflow 元数据工作区，勿随意改动。
 - 不编造业务规则。依据本次用户要求与仓库证据修正陈旧事实；只有尚不能判定且影响结果的业务取舍才询问，并继续独立工作。
-- 不改变插件公共清单（`ai-project-steward/.codex-plugin/`、`ai-project-steward/.zcode-plugin/` 等）而不评估影响。
+- 不改变插件公共清单（`wenxu-ai/.codex-plugin/`、`wenxu-ai/.zcode-plugin/` 等）而不评估影响。
+- 每次更新技能都要同步 Codex 和 ZCode，分别验证实际启用的副本。插件内技能、脚本或钩子改动后，在仓库根执行 `python3 -X utf8 tools/sync-plugin.py` 和 `python3 -X utf8 tools/sync-plugin.py --check`。任一端缺失、失败或未验证必须单列，不得宣称双端完成。
 - 保留任务范围外的用户改动。
 
 ## 完成标准（Definition of done）

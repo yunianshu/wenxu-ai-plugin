@@ -1,0 +1,13 @@
+interface:
+  display_name: "提示词逻辑审核与纠正"
+  short_description: "检查提示词中的冲突、歧义与遗漏，精简重复表达并保留关键参数"
+  default_prompt: "请用 $review-prompt-logic 审核以下提示词，指出影响结果的问题并给出保留原意的修正版。"
+  icon_small: "assets/icon.svg"
+  icon_large: "assets/icon.svg"
+policy:
+  products:
+  - "chatgpt"
+  - "codex"
+  - "api"
+  - "atlas"
+  allow_implicit_invocation: true

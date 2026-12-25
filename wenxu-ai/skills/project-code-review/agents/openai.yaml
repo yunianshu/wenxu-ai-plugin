@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目代码审查"
+  short_description: "从实际入口核验项目质量，交付含评分、问题与复验依据的 Excel 审查报告"
+  default_prompt: "使用 $project-code-review 审查当前项目，按证据编制检查要点、评分与整改建议，交付可复算的 Excel 报告。"

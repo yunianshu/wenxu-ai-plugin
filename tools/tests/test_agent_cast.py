@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 
-ENTRY = Path(__file__).resolve().parents[2] / "skills" / "agent-cast" / "cast.py"
+ENTRY = Path(__file__).resolve().parents[2] / "wenxu-ai" / "skills" / "agent-cast" / "cast.py"
 spec = importlib.util.spec_from_file_location("agent_cast", ENTRY)
 cast = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cast)
