@@ -7,8 +7,8 @@
 | project-packager | 探测/收集/审计发布产物；scaffold 部署脚本与 Windows 一键脚本（dev.bat 本地前台调试、start/stop.bat 服务生命周期）；bundle 单顶层 tar.gz | `scripts/release_artifacts.py` | SKILL.md + CLI detect / version / scaffold / collect / bundle / audit 子命令 | Python 3, 目标项目工具链 |
 | `agent-cast` | 调用本机编程助手出方案、评审、派活或问答，支持 ZCode 和 Kimi Code 双向协作 | `skills/agent-cast/` | `skills/agent-cast/SKILL.md` 与 `skills/agent-cast/cast.py` | Python 3.9+、Git、对应的 CLI，Windows 内置 ZCode 脚本还需 Node.js |
 | `work-system-review` | 只读审查工作流程，比较架构，设计一个七天实验 | `skills/work-system-review/` | `skills/work-system-review/SKILL.md` | 已授权的流程和结果证据 |
-| `project-code-review` | 筛选检查项、工程评分与横评、项目审查、上线评审和整改复审 | `skills/project-code-review/` | [审查与评分](../../skills/project-code-review/SKILL.md) | 内置评分模型、检查项库、原表映射和校准案例，Excel 生成器使用 Node.js 与 @oai/artifact-tool |
-| `deep-engineer` | 复用已确认的需求，分级组织技术设计、复杂开发、根因排查与验证 | `skills/deep-engineer/` | `skills/deep-engineer/SKILL.md` | 随附规格、设计和排查参考资料 |
+| `project-code-review` | 文件行数与大小核查、检查项筛选、工程评分与横评、项目审查、上线评审和整改复审 | `skills/project-code-review/` | [审查与评分](../../skills/project-code-review/SKILL.md) | [文件检查](../../skills/project-code-review/scripts/check_file_size.py)使用 Python 3，Git 仓库通过 Git 选取文件。评分规则内置，Excel 生成器使用 Node.js 与 @oai/artifact-tool |
+| `deep-engineer` | 技术设计、复杂开发、超长文件拆分、根因排查与验证 | `skills/deep-engineer/` | `skills/deep-engineer/SKILL.md` | 随附规格、设计和排查参考资料 |
 | `iterate-until-verified` | 统一管理持续执行、失败重试、恢复、整体验收与停止条件 | `skills/iterate-until-verified/` | `skills/iterate-until-verified/SKILL.md` | 按任务使用宿主的验证与等待能力 |
 | `perf-100x` | 采集基线、定位瓶颈并验证优化 | `skills/perf-100x/` | `skills/perf-100x/SKILL.md` | 可复测的指标与基准环境 |
 | `rea-craft` | 对照授权软件行为并验证差异 | `skills/rea-craft/` | `skills/rea-craft/SKILL.md` | 按场景使用授权证据、REA 或 Craft Anything |

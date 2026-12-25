@@ -1,4 +1,4 @@
 interface:
   display_name: "项目代码审查与工程评分"
-  short_description: "筛选检查项、评估工程质量、复审核验整改结果，按需生成 Excel 报告"
+  short_description: "核查超长源码文件、评估工程质量、复核整改结果，按需生成 Excel 报告"
   default_prompt: "使用 $project-code-review 审查当前项目，给出可复算的工程评分、证据覆盖度、阻断风险和整改建议。"

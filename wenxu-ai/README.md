@@ -14,6 +14,8 @@
 
 工程评分已并入 [`wenxu-ai:project-code-review`](skills/project-code-review/SKILL.md)。可以只筛选检查项、在对话中打分或横评、审查上线风险、复核整改，也可以要求导出 [Excel 报告](skills/project-code-review/references/report-format.md)。同一快照的评分和审查共用证据。
 
+要[检查源码文件大小](skills/project-code-review/SKILL.md#源码文件大小与行数)，可以说“列出超过 500 行的源码文件，说明哪些值得拆分，先不修改”。若需实施，指定文件并要求 `wenxu-ai:deep-engineer` 按职责拆分、比较前后行数并验证行为。
+
 开发任务中，`review-prompt-logic` 处理会改变结果的需求分歧。`deep-engineer` 复用已确认的要求，负责设计、实现与验证。持续推进时由 `iterate-until-verified` 根据证据、验收条件和剩余预算决定重试或停止。
 
 在仓库根目录检查文档引用。

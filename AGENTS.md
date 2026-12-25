@@ -16,6 +16,26 @@
 
 仓库无应用构建链。插件主要使用 Python 3 和 Markdown，部分技能使用 Node.js 脚本。
 
+## 11 个插件技能的使用说明
+
+按用户要的交付结果选择主技能。完整插件使用表中的调用名，按目录安装的宿主使用冒号后的短名。下表链接指向对应技能的实际说明。
+
+| 调用名 | 用途与适用范围 |
+| --- | --- |
+| [`wenxu-ai:project-code-review`](wenxu-ai/skills/project-code-review/SKILL.md) | 只读核查文件大小、代码行数和拆分方案，也负责工程评分、项目审查、上线评审、整改复审与 Excel 报告。 |
+| [`wenxu-ai:deep-engineer`](wenxu-ai/skills/deep-engineer/SKILL.md) | 处理复杂开发、跨模块变更、根因排查和已授权的超长文件拆分，验证原有行为。 |
+| [`wenxu-ai:iterate-until-verified`](wenxu-ai/skills/iterate-until-verified/SKILL.md) | 用户要求持续推进、修到通过或断点续做时，管理重试、回归验证和停止条件。 |
+| [`wenxu-ai:review-prompt-logic`](wenxu-ai/skills/review-prompt-logic/SKILL.md) | 审核或改写提示词，识别会影响结果的矛盾和歧义，只澄清未决问题。 |
+| [`wenxu-ai:perf-100x`](wenxu-ai/skills/perf-100x/SKILL.md) | 通过实测定位延迟、吞吐或资源瓶颈，比较优化前后的性能和正确性。 |
+| [`wenxu-ai:project-doc-manager`](wenxu-ai/skills/project-doc-manager/SKILL.md) | 核对代码与文档，按需初始化、同步或审计项目文档和接口说明。 |
+| [`wenxu-ai:project-diagrams`](wenxu-ai/skills/project-diagrams/SKILL.md) | 依据仓库证据绘制或维护架构、流程、时序、数据流和生命周期图。 |
+| [`wenxu-ai:project-packager`](wenxu-ai/skills/project-packager/SKILL.md) | 检查打包部署流程、构建和校验制品。发布遵守授权范围。 |
+| [`wenxu-ai:agent-cast`](wenxu-ai/skills/agent-cast/SKILL.md) | 按用户要求查询其他助手的模型，分派任务或征求独立意见。 |
+| [`wenxu-ai:rea-craft`](wenxu-ai/skills/rea-craft/SKILL.md) | 对照获授权的原版软件、界面或行为证据，核实差异并按要求修复。 |
+| [`wenxu-ai:work-system-review`](wenxu-ai/skills/work-system-review/SKILL.md) | 审查个人或团队的工作方式，识别重复劳动并设计可验证的改进。 |
+
+“找出超过 500 行的文件，看看怎么拆”由 `project-code-review` 只读处理。“把这个文件按职责拆小并验证”由 `deep-engineer` 实施。沿用项目或用户指定的统计口径，没有约定时以超过 500 个物理行筛选候选。行数本身不授权修改，也不直接扣分。
+
 ## 改动前必读
 
 阅读本文件与任务相关文档，先确认根因与受影响范围再修改。保持既有目录语义，不做无关重构。

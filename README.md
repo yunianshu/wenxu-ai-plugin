@@ -17,7 +17,7 @@ Codex、ZCode 和 Claude Code 加载完整插件，使用 `wenxu-ai:技能名` �
 | 交付发布产物 | [项目打包](wenxu-ai/skills/project-packager/SKILL.md) | `$wenxu-ai:project-packager` 检查打包部署流程和发布产物。 |
 | 多个编程助手协作 | [agent-cast](wenxu-ai/skills/agent-cast/README.md) | `$wenxu-ai:agent-cast` 让 ZCode 审查改动，再让 Kimi 独立复核。 |
 | 审查个人或团队的工作方式 | [工作系统审查](wenxu-ai/skills/work-system-review/SKILL.md) | `$wenxu-ai:work-system-review` 对照近期交付记录，找出重复劳动，只设计一个七天实验。 |
-| 工程评分、上线审查和整改复审 | [项目代码审查与工程评分](wenxu-ai/skills/project-code-review/SKILL.md) | `$wenxu-ai:project-code-review` 评估本项目，给出可复算的分数、证据覆盖度、风险和整改建议。 |
+| 文件行数核查、工程评分与项目审查 | [项目代码审查与工程评分](wenxu-ai/skills/project-code-review/SKILL.md) | `$wenxu-ai:project-code-review` 评估本项目，给出可复算的分数、证据覆盖度、风险和整改建议。 |
 | 复杂开发与根因排查 | [深度工程](wenxu-ai/skills/deep-engineer/SKILL.md) | `$wenxu-ai:deep-engineer` 按改动复杂度组织规格、实现和验证。 |
 | 持续修复与验收 | [自主循环迭代](wenxu-ai/skills/iterate-until-verified/SKILL.md) | `$wenxu-ai:iterate-until-verified` 修复导出并从最终文件读回验证。 |
 | 定位和优化性能瓶颈 | [系统性能优化](wenxu-ai/skills/perf-100x/SKILL.md) | `$wenxu-ai:perf-100x` 实测查询瓶颈并验证优化后的结果。 |
@@ -28,6 +28,7 @@ Codex、ZCode 和 Claude Code 加载完整插件，使用 `wenxu-ai:技能名` �
 
 原 `code-engineering-score` 已合并到 `wenxu-ai:project-code-review`。同一项目快照共用一份证据，按请求决定交付范围。
 
+- **核查超长文件**。请求“找出超过 500 行的源码文件，分析哪些值得拆分”会列出路径、物理行、非空行、字节数和职责依据。用户和项目未指定上限时，超过 500 行只提示复核。若要实际拆分，可用 `$wenxu-ai:deep-engineer` 指定文件与目标，核对改动前后行数并回归测试。详见[核查说明](wenxu-ai/skills/project-code-review/SKILL.md#源码文件大小与行数)。
 - **筛选检查项**。请求“列出本项目适用的检查项”会保留全部 48 行并标明适用性，得分留空。
 - **评分或横评**。请求“给这个工程打分”直接在对话中返回分数或区间、覆盖度和风险。横向比较先核对评分口径。
 - **项目审查与复审**。请求“检查上线风险”会核对关键路径和阻断条件。复审沿用原发现编号，区分修复与补证。
