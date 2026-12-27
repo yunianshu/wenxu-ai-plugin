@@ -6,6 +6,8 @@ All notable changes to AI Project Steward are documented here.
 
 ### Added
 
+- 2026-12-27 [项目管理审查](skills/project-code-review/references/project-management.md)补充范围、进度、成本与交付证据的核对方法，记录权限、升级、异步测试和中文发布路径的复验经验。
+
 - Windows one-click `dev.bat` in `scaffold` output: a foreground local debug launcher that streams logs to the double-click window, stops on Ctrl+C or window close, embeds stack-aware commands (`call npm run start`, `java -jar app.jar`, the built executable, foreground `docker compose up`), stays out of the `start.bat`/`stop.bat` PID lifecycle, and keeps the only-create-missing rule with `TODO(project)` markers.
 - Subdirectory doc sets for plugin-collection repositories: `project_docs.py --subdir <plugin>` initializes, syncs, and audits a doc set inside a plugin subdirectory; without `--subdir`, `sync` and `audit` also discover and cover every subdirectory doc set marked by `.project-docs.json`, and `impact` filters changed paths to the selected subdirectory.
 - Windows one-click `start.bat`/`stop.bat` in `scaffold` output: CRLF line endings, PID-file idempotency, `run.log` output capture, optional `HEALTH_URL` readiness probing, error `pause` for double-click visibility, and `docker compose up/down` for Docker projects.

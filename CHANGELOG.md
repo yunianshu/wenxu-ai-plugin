@@ -28,6 +28,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Add
 
 ### Added
 
+- 2026-12-27 [项目管理审查](wenxu-ai/skills/project-code-review/references/project-management.md)沿用项目审查技能，支持从需求追溯到交付验收，按授权整改并复验。提供管理审查与普通功能开发的分流案例。
+
 - 2026-12-14 收录并扩展 [agent-cast](wenxu-ai/skills/agent-cast/README.md) `0.1.0+wenxu.1`，基于 [上游 d7d6b2b](https://github.com/KKKKhazix/khazix-skills/tree/d7d6b2b20e6372e9be012d57897b7113d49b4f96/agent-cast)，保留 MIT 许可。支持 Windows 自定义目录中的 ZCode、Kimi Code 命令查找和两个宿主的会话识别，修正混合日志中的 JSON 结果解析。11 个文件，目录摘要 `1541dcaab519`。
 - `project-packager` 脚手架新增 Windows 本地一键调试脚本 `dev.bat`：前台启动、实时日志流到双击窗口、Ctrl+C/关窗即停，按技术栈生成命令（Node `call npm run start`、JVM `java -jar app.jar`、二进制、Docker 前台 `docker compose up`），不写 `app.pid`、不干扰 `start.bat`/`stop.bat` 的服务生命周期，沿用只补缺失与 `TODO(project)` 契约；另修复 `bundle`/`collect` 直接库调用时未规范项目根导致 Windows 短路径下 `relative_to` 崩溃。
 - `tools/sync-plugin.py`：一条命令把 `ai-project-steward/` 最新内容统一同步到本机各宿主（ZCode 插件市场+缓存+注册表、Claude Code 市场+缓存+注册表并自动维护 `.claude-plugin` 清单、Codex/Kimi CLI/共享 `.agents/skills` 技能目录分发），`--check` 只读校验、`--only` 指定宿主，内容变化时自动升构建戳/版本号，并输出逐宿主 PASS/FAIL。
