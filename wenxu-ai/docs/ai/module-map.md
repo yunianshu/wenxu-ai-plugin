@@ -13,6 +13,7 @@
 | `perf-100x` | 采集基线、定位瓶颈并验证优化 | `skills/perf-100x/` | `skills/perf-100x/SKILL.md` | 可复测的指标与基准环境 |
 | `rea-craft` | 对照授权软件行为并验证差异 | `skills/rea-craft/` | `skills/rea-craft/SKILL.md` | 按场景使用授权证据、REA 或 Craft Anything |
 | `review-prompt-logic` | 审核或改写提示词，识别关键需求分歧并按需澄清 | `skills/review-prompt-logic/` | `skills/review-prompt-logic/SKILL.md` | 待审文本及用户提供的约束 |
+| skill_prompt（UserPromptSubmit 钩子） | 识别项目管理审查请求，返回技能及专项说明路径，不读取项目或保存提示词 | [脚本](../../scripts/skill_prompt.py) 与 [清单](../../hooks/hooks.json) | 宿主 UserPromptSubmit 事件 | Python 3，插件根环境变量与宿主授权 |
 | doc_guard（Stop 钩子） | 只读文档影响提示；异常放行、不阻断、不自动建文档 | `scripts/doc_guard.py` + `hooks/hooks.json` | 宿主 Stop 事件（PLUGIN_ROOT 或 CLAUDE_PLUGIN_ROOT） | Python 3, git |
 | 钩子回归 | 隔离验证输入、只读边界、去重及 Windows shell 启动 | `tests/test_doc_guard.py` | unittest discover | Python 3, git；Windows shell 用例仅在 Windows 执行 |
 | 平台清单 | 向宿主声明插件名/版本/能力 | `.codex-plugin/plugin.json`、`.zcode-plugin/plugin.json` | 宿主插件加载器 | 无 |

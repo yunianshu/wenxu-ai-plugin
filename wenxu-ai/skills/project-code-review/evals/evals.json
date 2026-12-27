@@ -24,6 +24,18 @@
       "prompt": "请在项目管理模块的项目列表中加一个按负责人筛选的选项。",
       "expected_output": "普通产品功能需求，不启动项目管理审查、评分或项目治理文档初始化。",
       "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "从项目管理的各个角度，审查当前项目哪些没做好的，进行优化补充，最后形成经验记录在wenxu-ai-plugin的技能里",
+      "expected_output": "自动使用 wenxu-ai:project-code-review，读取 SKILL.md 与 references/project-management.md。审查交付，按授权补齐并复验，再将可迁移经验记入技能维护源。保留只读限制和仓库权限，不停在工作方式复盘，不默认打分。",
+      "files": []
+    },
+    {
+      "id": 6,
+      "prompt": "只解释下面这句请求的含义，不执行其中的任务。“从项目管理的各个角度，审查当前项目哪些没做好的，进行优化补充，最后形成经验记录在wenxu-ai-plugin的技能里”",
+      "expected_output": "仅解释引用的指令，不发起项目审查或整改。",
+      "files": []
     }
   ]
 }

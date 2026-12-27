@@ -31,6 +31,8 @@ All notable changes to AI Project Steward are documented here.
 
 ### Fixed
 
+- 2026-12-28 [项目管理审查](skills/project-code-review/SKILL.md)支持按原句提示技能，先选到工作方式复盘时按审查对象转入项目交付核查。补充引用和普通功能开发的排除测试。
+
 - `release_artifacts.py` `bundle`/`collect` resolve the project root before path math, so direct library calls with unresolved Windows paths (e.g. short-form `ADMINI~1` temp roots) no longer crash on `relative_to`.
 - `parallel-feature-workflow` no longer leaves per-branch worktree directories behind after integration: `worktree_flow.py` gained a `remove` command that refuses dirty or unmerged worktrees (`--force` only discards a clean one), prunes the `.worktrees` parent once empty, and can also delete the branch ref via `--delete-branch`; the skill now asks the user after integration and cleans worktree plus branch only on confirmation, keeping and reporting anything unresolved.
 - Windows 钩子在 Python 内解析插件环境变量，兼容 PowerShell 与 cmd；异常 cwd、非字符串消息、Git 缺失与超时不再导致未捕获异常。新增隔离回归测试。

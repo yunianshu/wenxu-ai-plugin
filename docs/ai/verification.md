@@ -13,6 +13,7 @@ python3 -X utf8 "wenxu-ai/scripts/project_docs.py" audit --root .
 ## 技能留档与场景
 
 - [项目管理审查案例](../../wenxu-ai/skills/project-code-review/evals/evals.json)覆盖只读审查、明确要求整改、成本缺证、制品路径与普通产品开发的分流。核对是否区分计划、实际验证和签收，授权整改时复验实际入口。仅验证文件与元数据不能证明自然语言请求会自动命中。
+- 用 `python3 -X utf8 -B -m unittest discover -s wenxu-ai/tests -p test_project_review_prompt.py -v` 检查清单命令。同步后在 Codex 和 ZCode 各开新会话，在只读示例项目逐字提交案例 5，不附加技能名或选择提示。检查工具记录是否实际加载 `project-code-review/SKILL.md` 和 `references/project-management.md`，记录直接选中、从工作方式复盘转入及钩子信任状态。案例 4 和 6 分别验证产品开发和只解释引用时不启动审查。注册成功、提示出现和回答提到技能名均不足以证明已使用技能。
 
 - 对照[模块地图](module-map.md)检查插件技能的目录名、SKILL.md 名称、界面提示中的技能名与本地引用。分发后按路径核实有效副本数，保留其他宿主所需文件。
 - 在仓库根目录运行 `python3 -X utf8 -B -m unittest discover -s tools/tests -p 'test_agent_cast.py' -v`。临时 Git 仓库验证子目录差异与整仓快照。模拟调用覆盖失败后核验、告警和轮次、Windows 发现与互调、ZCode 平台匹配与大差异选模、ACP 只读权限、续聊选模和跨会话消息过滤。测试不访问真实模型，账号可用性需另行验证。

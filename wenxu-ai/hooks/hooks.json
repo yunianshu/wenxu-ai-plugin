@@ -1,6 +1,18 @@
 {
-  "description": "只读检查文档影响，不阻断任务、不自动创建项目文件。",
+  "description": "按本轮明确指令提示适用的技能，收尾时检查文档影响。钩子不执行项目操作。",
   "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -IBS -c \"import os,runpy; root=os.getenv('PLUGIN_ROOT') or os.getenv('CLAUDE_PLUGIN_ROOT'); root and os.path.isabs(root) and runpy.run_path(os.path.join(root,'scripts','skill_prompt.py'),run_name='__main__')\"",
+            "commandWindows": "py -3 -IBS -c \"import os,runpy; root=os.getenv('PLUGIN_ROOT') or os.getenv('CLAUDE_PLUGIN_ROOT'); root and os.path.isabs(root) and runpy.run_path(os.path.join(root,'scripts','skill_prompt.py'),run_name='__main__')\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

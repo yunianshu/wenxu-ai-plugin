@@ -16,6 +16,8 @@
 
 要求[项目管理审查](skills/project-code-review/references/project-management.md)时，同一技能沿需求编号核对范围、进度、资源、成本、责任、风险和交付验收。仅审查时列出证据与缺口，明确要求优化时在授权范围内整改并复验。
 
+可以直接说“从项目管理的各个角度，审查当前项目哪些没做好的”。支持并启用 `UserPromptSubmit` 的宿主会补充技能提示。Codex 需由用户审阅并信任该钩子才能运行它。钩子未运行时，由模型根据可见技能选择，若先选到工作方式复盘，其说明会引导转入项目管理审查。
+
 要[检查源码文件大小](skills/project-code-review/SKILL.md#源码文件大小与行数)，可以说“列出超过 500 行的源码文件，说明哪些值得拆分，先不修改”。若需实施，指定文件并要求 `wenxu-ai:deep-engineer` 按职责拆分、比较前后行数并验证行为。
 
 开发任务中，`review-prompt-logic` 处理会改变结果的需求分歧。`deep-engineer` 复用已确认的要求，负责设计、实现与验证。持续推进时由 `iterate-until-verified` 根据证据、验收条件和剩余预算决定重试或停止。
