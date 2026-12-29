@@ -16,11 +16,12 @@ Detected stack: Python 3 (standard library), Markdown skills
 
 ## 技能选择
 
-本插件有 11 个技能，完整调用名为 `wenxu-ai:技能短名`。各入口和依赖见[技能模块地图](docs/ai/module-map.md)。按用户需求选择主流程，复用已有证据。
+本插件有 12 个技能，完整调用名为 `wenxu-ai:技能短名`。各入口和依赖见[技能模块地图](docs/ai/module-map.md)。按用户需求选择主流程，复用已有证据。
 
 - **查文件大小、行数、工程质量或上线风险**用 [project-code-review](skills/project-code-review/SKILL.md)。只问行数或拆分建议时只读，不自动评分、写报告或改代码。工程评分已包含在此技能内。
 - **缩短文件、按职责拆分、复杂开发与排错**用 [deep-engineer](skills/deep-engineer/SKILL.md)。先核对调用方，改动后比较所有受影响文件并回归原入口。需要持续修复或断点恢复时由 `iterate-until-verified` 管理重试，需求歧义按 `review-prompt-logic` 处理。
-- **性能瓶颈**交给 `perf-100x` 做实测。**原版软件差异**用 `rea-craft` 对照行为。**跨助手协作**在用户要求时使用 `agent-cast`。**工作流程改进**用 `work-system-review`。
+- **多助手分工开发与集成**由 [multi-ai](skills/multi-ai/SKILL.md) 默认[无人值守执行](skills/multi-ai/references/automatic.md)。在授权范围内自动派发、换人、审查返修、严格验收并按清单回收临时副本。明确只看方案或暂不执行时才只读预览。查询模型、单项派活或征求意见使用 [agent-cast](skills/agent-cast/SKILL.md)，调度中的跨客户端调用也复用它。
+- **性能瓶颈**交给 `perf-100x` 做实测。**原版软件差异**用 `rea-craft` 对照行为。**工作流程改进**用 `work-system-review`。
 - **项目说明与接口文档**用 `project-doc-manager`。**架构及流程图**用 `project-diagrams`。**构建、部署和制品校验**用 `project-packager`，与单个源文件过长分开处理。
 
 ## Before changing code

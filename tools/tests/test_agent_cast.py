@@ -222,6 +222,86 @@ class AgentCastTests(unittest.TestCase):
                     self.assertEqual(state["failed"]["kimi"]["why"], "上次失败")
                     self.assertTrue(out.getvalue().rstrip().endswith("[会话 ID：kimi:s]"))
 
+    def test_structured_errors_distinguish_uncertain_and_do_not_leak_content(self):
+        for failure, status in ((cast.Fail("错误正文"), "failed"), (cast.Uncertain("保密内容"), "uncertain")):
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["cast.py", "run", "--json"]), patch.object(cast.signal, "signal"), \
+                    patch.dict(cast.COMMANDS, {"run": Mock(side_effect=failure)}), \
+                    contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as raised:
+                cast.main()
+            self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(json.loads(out.getvalue()), {"status": status})
+
+    def test_native_permissions_follow_scene_even_on_resume(self):
+        for write in (False, True):
+            sandbox = "workspace-write" if write else "read-only"
+            for resume in (None, "previous"):
+                with self.subTest(write=write, resume=resume):
+                    def answer(args, **kwargs):
+                        self.assertEqual(args[args.index("--sandbox") + 1], sandbox)
+                        if resume:
+                            self.assertLess(args.index("--sandbox"), args.index("resume"))
+                        kwargs["stderr"].write(f"sandbox: {sandbox}\n")
+                        Path(args[args.index("-o") + 1]).write_text("完成", encoding="utf-8")
+                        return 0, ""
+
+                    with patch.object(cast, "_run_subprocess", side_effect=answer):
+                        result = cast.call_codex({"cmd": ["codex"]}, "", "", str(self.home), "检查",
+                                                 write, resume, io.StringIO(), 0)
+                    self.assertEqual(result["answer"], "完成")
+                    self.assertFalse(result["problems"])
+                    with patch.object(cast, "_run_subprocess", return_value=(0, '{"result":"完成"}')) as cli:
+                        cast.call_claude({"cmd": ["claude"]}, "", "", str(self.home), "检查",
+                                         write, resume, io.StringIO(), 0)
+                    args = cli.call_args.args[0]
+                    self.assertNotIn("bypassPermissions", args)
+                    self.assertEqual(args[args.index("--permission-mode") + 1], "acceptEdits" if write else "plan")
+                    if not write:
+                        self.assertEqual(set(args[args.index("--tools") + 1].split(",")), {"Read", "Glob", "Grep"})
+                        self.assertIn("--strict-mcp-config", args)
+
+    def test_configured_permission_bypass_is_not_launched(self):
+        for kind, flags in (("codex", ["--dangerously-bypass-approvals-and-sandbox"]),
+                            ("claude", ["--permission-mode", "bypassPermissions"]),
+                            ("claude", ["--dangerously-skip-permissions"])):
+            with self.subTest(kind=kind, flags=flags), patch.object(cast, "_run_subprocess") as launch:
+                with self.assertRaises(cast.Fail) as raised:
+                    cast.CALL[kind]({"cmd": [kind, *flags]}, "", "", str(self.home), "只读审查",
+                                    False, None, io.StringIO(), 0)
+                self.assertEqual(raised.exception.code, 1)
+                launch.assert_not_called()
+
+    def test_nonzero_exit_discards_partial_reply_and_records_failure(self):
+        folder = self.home / "候选"
+        folder.mkdir()
+        cast.save({"members": {"codex": {"kind": "codex", "cmd": ["codex"]}}, "scenes": {}, "tested": {}})
+
+        def partial(args, **kwargs):
+            Path(args[args.index("-o") + 1]).write_text("部分答案", encoding="utf-8")
+            (folder / "部分写入.txt").write_text("未完成", encoding="utf-8")
+            kwargs["stderr"].write("sandbox: workspace-write\nsession id: invalid\n")
+            return 7, "部分答案"
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(cast, "_run_subprocess", side_effect=partial), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err), self.assertRaisesRegex(cast.Fail, "退出码 7") as raised:
+            cast.run(["work", str(folder), "改动", "--to", "codex"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("部分写入.txt", err.getvalue())
+        self.assertNotIn("部分答案", out.getvalue() + err.getvalue() + str(cast.load_state()))
+        self.assertIn("codex", cast.load_state()["failed"])
+        self.assertFalse(cast.load_state()["rounds"])
+        self.assertFalse(cast.load()["tested"])
+        self.assertFalse(list(self.home.glob("cast-answer.*")))
+
+    def test_nonzero_exit_rejects_valid_looking_json(self):
+        for kind in ("claude", "agy", "zcode", "openclaw"):
+            response = '{"result":"完成","response":"完成","final":"完成"}'
+            with self.subTest(kind=kind), patch.object(cast, "_run_subprocess", return_value=(9, response)), \
+                    self.assertRaisesRegex(cast.Fail, "退出码 9"):
+                cast.CALL[kind]({"kind": kind, "cmd": [kind]}, "", "", str(self.home), "检查",
+                                False, None, io.StringIO(), 0)
+
     def test_zcode_external_diff_keeps_large_context_preference(self):
         events, _ = self.prepare_zcode()
         rows = json.loads(os.environ["CAST_TEST_CATALOG"])[:2]
@@ -457,6 +537,49 @@ class AgentCastTests(unittest.TestCase):
         self.assertTrue(result["problems"])
         self.assertEqual([item["result"]["outcome"]["outcome"] for item in decisions],
                          ["cancelled"] * 5 + ["selected"])
+        decisions.clear()
+        with patch.object(cast, "_stdio_rpc", rpc):
+            result = cast.call_acp({"cmd": ["模拟"]}, "", "", str(self.home), "写入", True, "one", io.StringIO(), 0)
+        self.assertTrue(result["problems"])
+        self.assertEqual([item["result"]["outcome"]["outcome"] for item in decisions],
+                         ["selected", "cancelled", "cancelled", "selected", "cancelled", "selected"])
+        decisions.clear()
+        with patch.object(cast, "_stdio_rpc", rpc):
+            cast.call_acp({"cmd": ["模拟"], "edits_only": True}, "", "", str(self.home), "自动实施",
+                          True, "one", io.StringIO(), 0)
+        self.assertEqual([item["result"]["outcome"]["outcome"] for item in decisions],
+                         ["cancelled"] * 5 + ["selected"])
+
+    def test_acp_automatic_write_matches_tool_id_and_local_path(self):
+        results = []
+
+        @contextlib.contextmanager
+        def rpc(cmd, env, folder, log, deadline, receive):
+            def request(method, params):
+                if method == "initialize":
+                    return {"agentCapabilities": {}}
+                if method == "session/new":
+                    return {"sessionId": "one"}
+                self.assertEqual(method, "session/prompt")
+                for n, (kind, sid, ref, path) in enumerate([
+                    ("edit", "one", "0", "a.txt"), ("edit", "two", "1", "a.txt"),
+                    ("edit", "one", "9", "a.txt"), ("edit", "one", "3", "../escape"),
+                    ("execute", "one", "4", "a.txt"), ("delete", "one", "5", "a.txt"),
+                ]):
+                    update = dict(sessionUpdate="tool_call", toolCallId=str(n), kind=kind)
+                    receive(dict(method="session/update", params=dict(sessionId=sid, update=update)), results.append)
+                    asked = dict(toolCallId=ref, title="Write", locations=[dict(path=path)])
+                    opts = [dict(kind="allow_once", optionId="once")]
+                    receive(dict(method="session/request_permission", id=n,
+                                 params=dict(sessionId="one", toolCall=asked, options=opts)), results.append)
+                return {"stopReason":"end_turn"}
+            yield request, None
+
+        with patch.object(cast, "_stdio_rpc", rpc):
+            cast.call_acp({"cmd":["模拟"], "edits_only":True}, "", "", str(self.home), "写入",
+                          True, None, io.StringIO(), 0)
+        self.assertEqual([item["result"]["outcome"]["outcome"] for item in results],
+                         ["selected"] + ["cancelled"] * 5)
 
     def test_acp_session_open_keeps_matching_options_after_foreign_update(self):
         @contextlib.contextmanager

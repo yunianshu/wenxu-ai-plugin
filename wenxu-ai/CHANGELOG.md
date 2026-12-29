@@ -6,6 +6,12 @@ All notable changes to AI Project Steward are documented here.
 
 ### Added
 
+- 2026-12-29 [无人值守调度](skills/multi-ai/references/automatic.md)在成功或阻塞时复核同一输入根的历史登记。符合清单且已释放的临时条目自动回收，历史结果单列在 `cleanup.history`。
+
+- 2026-12-29 [无人值守调度](skills/multi-ai/references/automatic.md)增加一次性计划标准输入、客户端临时区和回收结果明细。完成与阻塞时都按所有权、回执和内容清单回收，保留未交付成果和异常现场。
+
+- 2026-12-29 [多 AI 任务调度](skills/multi-ai/SKILL.md)支持按依赖和资源占用推荐批次、隔离集成、三级验证和断点续接。原入口新增[无人值守模式](skills/multi-ai/references/automatic.md)，通过 agent-cast 的结构化回执自动换人、审查返修、复验并按清单回收副本。计划读取兼容 UTF-8 BOM，拒绝重复字段。
+
 - 2026-12-27 [项目管理审查](skills/project-code-review/references/project-management.md)补充范围、进度、成本与交付证据的核对方法，记录权限、升级、异步测试和中文发布路径的复验经验。
 
 - Windows one-click `dev.bat` in `scaffold` output: a foreground local debug launcher that streams logs to the double-click window, stops on Ctrl+C or window close, embeds stack-aware commands (`call npm run start`, `java -jar app.jar`, the built executable, foreground `docker compose up`), stays out of the `start.bat`/`stop.bat` PID lifecycle, and keeps the only-create-missing rule with `TODO(project)` markers.
@@ -19,6 +25,8 @@ All notable changes to AI Project Steward are documented here.
 
 ### Changed
 
+- 2026-12-29 [多 AI 调度](skills/multi-ai/references/automatic.md)默认执行完整计划并返回独立结果目录。只看方案时使用 `--preview`，不调用客户端或清理历史残留。保留 `--run DIR` 指定位置的用法。
+
 - [项目代码审查](skills/project-code-review/SKILL.md)整合工程评分、检查项筛选、横评和复审，插件现有 11 个技能。工作簿从内置规则表取值。复杂开发复用需求澄清结论，持续迭代按证据和预算管理重试。
 
 - 插件更名为 `wenxu-ai`，当时合并为 12 个插件技能，调用统一使用 `wenxu-ai:技能名`，移除并行分支交付技能。
@@ -30,6 +38,8 @@ All notable changes to AI Project Steward are documented here.
 - Architecture and flow diagrams now use the `tt-a1i/archify` model instead of Mermaid as the primary format.
 
 ### Fixed
+
+- 2026-12-29 [agent-cast](skills/agent-cast/references/extend.md#权限与核验) 修正 Codex、Claude Code 读写权限与 ACP 持久授权，命令行执行失败时拒收残留回复。[深度工程](skills/deep-engineer/SKILL.md) 按实际影响分级，快速请求保留必要验证。恢复自主循环迭代与提示词逻辑审核的 Codex 中文名称、图标和默认提示。
 
 - 2026-12-28 [项目管理审查](skills/project-code-review/SKILL.md)支持按原句提示技能，先选到工作方式复盘时按审查对象转入项目交付核查。补充引用和普通功能开发的排除测试。
 

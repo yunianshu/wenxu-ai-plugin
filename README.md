@@ -1,6 +1,6 @@
 # wenxu-ai-plugin
 
-面向 AI 编程助手的 `wenxu-ai` 插件，包含 11 个技能，覆盖工程协作、开发、工程评分与项目审查、文档、图表和发布。
+面向 AI 编程助手的 `wenxu-ai` 插件，包含 12 个技能，覆盖工程协作、开发、工程评分与项目审查、文档、图表和发布。
 
 ## 项目概述
 
@@ -15,7 +15,8 @@ Codex、ZCode 和 Claude Code 加载完整插件，使用 `wenxu-ai:技能名` �
 | 维护项目文档 | [项目文档维护](wenxu-ai/skills/project-doc-manager/SKILL.md) | `$wenxu-ai:project-doc-manager` 审计项目文档和引用。 |
 | 更新架构图 | [项目图表](wenxu-ai/skills/project-diagrams/SKILL.md) | `$wenxu-ai:project-diagrams` 更新并验证 Archify 图表。 |
 | 交付发布产物 | [项目打包](wenxu-ai/skills/project-packager/SKILL.md) | `$wenxu-ai:project-packager` 检查打包部署流程和发布产物。 |
-| 多个编程助手协作 | [agent-cast](wenxu-ai/skills/agent-cast/README.md) | `$wenxu-ai:agent-cast` 让 ZCode 审查改动，再让 Kimi 独立复核。 |
+| 多助手分工开发与集成 | [多 AI 任务调度](wenxu-ai/skills/multi-ai/SKILL.md) | `$wenxu-ai:multi-ai` 先确定接口，再安排前后端并行开发，集成后验收。 |
+| 查询模型、单项派活或独立评审 | [agent-cast](wenxu-ai/skills/agent-cast/README.md) | `$wenxu-ai:agent-cast` 让 ZCode 审查改动，再让 Kimi 独立复核。 |
 | 审查个人或团队的工作方式 | [工作系统审查](wenxu-ai/skills/work-system-review/SKILL.md) | `$wenxu-ai:work-system-review` 对照近期交付记录，找出重复劳动，只设计一个七天实验。 |
 | 文件行数核查、工程评分与项目审查 | [项目代码审查与工程评分](wenxu-ai/skills/project-code-review/SKILL.md) | `$wenxu-ai:project-code-review` 评估本项目，给出可复算的分数、证据覆盖度、风险和整改建议。 |
 | 复杂开发与根因排查 | [深度工程](wenxu-ai/skills/deep-engineer/SKILL.md) | `$wenxu-ai:deep-engineer` 按改动复杂度组织规格、实现和验证。 |
@@ -36,6 +37,10 @@ Codex、ZCode 和 Claude Code 加载完整插件，使用 `wenxu-ai:技能名` �
 - **Excel 报告**。请求“生成完整的 Excel 审查报告”会交付含检查要点、评分、整改和复验记录的工作簿。依赖及输入格式见[工作簿规范](wenxu-ai/skills/project-code-review/references/report-format.md)。
 
 ### 开发协作
+
+多个助手共同交付一个功能时，`multi-ai` 默认[无人值守执行](wenxu-ai/skills/multi-ai/references/automatic.md)，按 STRICT 验收。获准使用其他客户端时，由 [agent-cast 分派单项任务](wenxu-ai/skills/multi-ai/references/skill-routing.md)。协调者管理依赖、写入范围和集成顺序，在授权候选中自动换人、审查返修。只有同一版本的固定检查和独立审查均通过才交付。
+
+只看方案时明确说“只给分工方案，先别执行”。**已有只读脚本调用请加 `--preview`**，省略时完整计划会实际派发。原有 `--run DIR` 仍可指定结果目录。执行收尾时回收已确认的临时副本和客户端缓存，自动复核同一输入根下登记的历史残留。保留未交付成果、未知条目和未确认结束的调用现场。
 
 `review-prompt-logic` 只追问会改变结果且无法从上下文解决的问题。`deep-engineer` 复用已有结论，负责技术设计、实现和验证。要求持续修复或断点续做时，`iterate-until-verified` 统一判断重试和停止条件，遵守已指定的预算。重试需要新证据、新假设或条件变化。
 

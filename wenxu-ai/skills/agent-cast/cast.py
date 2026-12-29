@@ -10,7 +10,7 @@
   cast.py member <名字> <接入方式> <启动命令...>  手动添加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
           [--provider P] [--model M] [--effort E] [--env-file F]（启动命令自带同名参数时，前面加 -- 隔开）
   cast.py run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <成员>] [--resume <会话 ID>]
-          [--diff <基线|HEAD>] [--provider P] [--model M] [--effort E] [--allow-dirty] [--force]
+          [--diff <基线|HEAD>] [--provider P] [--model M] [--effort E] [--allow-dirty] [--force] [--json]
 
 ZCode 用 --provider 平台名或ID --model 模型ID 指定组合，--model auto 按任务选模，可限定平台。
 models 只查询，不发送任务。ZCode 可用 --task 任务摘要 预览选模结果。
@@ -82,6 +82,7 @@ class MemberConfig(TypedDict, total=False):
     provider: str
     task: str
     external_diff: bool
+    edits_only: bool
     explicit_options: tuple[str, ...]
     model: str
     effort: str
@@ -140,7 +141,7 @@ class CallResult(TypedDict, total=False):
     current: dict[str, Any]
 
 
-VERSION = "0.1.0+wenxu.4"
+VERSION = "0.1.0+wenxu.6"
 HERE = os.path.dirname(os.path.realpath(__file__))
 CONFIG = os.environ.get("AGENT_CAST_CONFIG") or os.path.expanduser("~/.config/agent-cast/config.json")
 MARK = "AGENT_CAST_ACTIVE"  # set for every dispatched agent, so one that finds this skill can't dispatch again
@@ -185,6 +186,10 @@ class Fail(Exception):
     def __init__(self, message: str, code: int = 2) -> None:
         super().__init__(message)
         self.code = code
+
+
+class Uncertain(Fail):
+    """请求可能已经执行，需要核实原会话，不能自动重派。"""
 
 
 def say(message: str) -> None:
@@ -1019,9 +1024,11 @@ def _log_slice(log: TextIO, start: int, max_chars: Optional[int] = None) -> str:
         pass
     name = getattr(log, "name", None)
     if isinstance(name, str) and os.path.exists(name):
-        with open(name, encoding="utf-8", errors="replace") as f:
-            f.seek(start)
-            return f.read(max_chars) if max_chars is not None else f.read()
+        # Windows 的自动回收文件可能无法二次打开，改从原句柄回读。
+        with contextlib.suppress(PermissionError):
+            with open(name, encoding="utf-8", errors="replace") as f:
+                f.seek(start)
+                return f.read(max_chars) if max_chars is not None else f.read()
     try:
         pos = log.tell()
         log.seek(start)
@@ -1165,6 +1172,15 @@ def _run_subprocess(
         raise
 
 
+def _check_cli_exit(client: str, returncode: int, stdout: str, log: TextIO, start: int) -> None:
+    """子进程失败时拒收残留回复，避免把任务内容写进失败记录。"""
+    if returncode == 0:
+        return
+    needs_login = AUTH_ERROR_RE.search(_log_tail(log, start)) or AUTH_ERROR_RE.search(stdout[-400:])
+    hint = "请核对登录状态和授权。" if needs_login else "请检查进度日志和工作区。"
+    raise Fail(f"{client} 运行失败（退出码 {returncode}），未采纳回复。{hint}")
+
+
 def _prepare_cli_prompt(prompt: str, cmd: Optional[list[str]] = None) -> tuple[str, Optional[str]]:
     """Keep CLI-argument prompts below OS limits and avoid Windows .cmd/.bat newline/metacharacter truncation."""
     needs_file = len(prompt.encode("utf-8")) > MAX_CLI_PROMPT_BYTES
@@ -1195,15 +1211,18 @@ def call_codex(
     log: TextIO,
     deadline: float,
 ) -> CallResult:
-    sandbox = "workspace-write"  # the same in every scene: what it may do is said in the prompt
+    sandbox = "workspace-write" if write else "read-only"
+    if any(arg in ("--dangerously-bypass-approvals-and-sandbox", "--yolo", "--approve-for-me")
+           for arg in member["cmd"]):
+        raise Fail("Codex 成员启动参数与本轮沙箱或审批要求冲突，未派发任务。", 1)
     fd, out = tempfile.mkstemp(prefix="cast-answer.")
     os.close(fd)
     try:
         args = (
             member["cmd"]
-            + ["exec"]
+            + ["exec", "--sandbox", sandbox]
             + (["resume"] if resume else [])
-            + ["--skip-git-repo-check", "-c", f"sandbox_mode={json.dumps(sandbox)}"]
+            + ["--skip-git-repo-check"]
         )
         if model:
             args += ["-c", f"model={json.dumps(model)}"]
@@ -1219,6 +1238,7 @@ def call_codex(
             stderr=log,
             timeout=max(1.0, deadline - time.time()),
         )
+        _check_cli_exit("Codex", returncode, stdout, log, start)
         header = _strip_ansi(_log_slice(log, start, 65536))
         file_answer = ""
         if os.path.exists(out):
@@ -1228,7 +1248,7 @@ def call_codex(
     finally:
         if os.path.exists(out):
             os.remove(out)
-    if (returncode != 0 and not file_answer.strip()) or not answer.strip():
+    if not answer.strip():
         tail = _log_tail(log, start) or _strip_ansi(stdout).strip()[-400:]
         needs_login = bool(AUTH_ERROR_RE.search(tail))
         prefix = "它还没登录，请用户自己在终端里登录一次：" if needs_login else f"Codex 运行失败（退出码 {returncode}）："
@@ -1262,15 +1282,18 @@ def call_claude(
         args += ["--effort", effort]
     if resume:
         args += ["--resume", resume]
-    # The same in every scene: what it may do is said in the prompt.
-    # macOS/Linux use Claude Code's built-in sandbox; Windows lacks native Seatbelt/Bubblewrap sandboxing.
-    if os.name == "nt":
-        args += ["--permission-mode", "bypassPermissions"]
+    if any(arg in ("--dangerously-skip-permissions", "bypassPermissions", "--permission-mode=bypassPermissions")
+           for arg in member["cmd"]):
+        raise Fail("Claude Code 成员启动参数会绕过审批，未派发任务。", 1)
+    if not write:
+        # 只读会话限制内置工具，并阻止额外 MCP 工具扩大权限。
+        args += ["--permission-mode", "plan", "--tools", "Read,Glob,Grep", "--strict-mcp-config"]
     else:
-        box = {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True}}
-        args += ["--permission-mode", "acceptEdits", "--settings", json.dumps(box)]
+        args += ["--permission-mode", "acceptEdits"]
+        if os.name != "nt":
+            args += ["--settings", json.dumps({"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": False}})]
     start = log.tell()
-    _, stdout = _run_subprocess(
+    returncode, stdout = _run_subprocess(
         args,
         cwd=folder,
         env=environment(member),
@@ -1278,6 +1301,7 @@ def call_claude(
         stderr=log,
         timeout=max(1.0, deadline - time.time()),
     )
+    _check_cli_exit("Claude Code", returncode, stdout, log, start)
     data = _extract_json_object(stdout)
     if not data:
         tail = _strip_ansi(stdout).strip()[-400:] or _log_tail(log, start)
@@ -1317,7 +1341,7 @@ def call_agy(
         if resume:
             args += ["--conversation", resume]
         start = log.tell()
-        _, stdout = _run_subprocess(
+        returncode, stdout = _run_subprocess(
             args,
             cwd=folder,
             env=environment(member),
@@ -1328,6 +1352,7 @@ def call_agy(
     finally:
         if temp_prompt and os.path.exists(temp_prompt):
             os.remove(temp_prompt)
+    _check_cli_exit("Antigravity", returncode, stdout, log, start)
     data = _extract_json_object(stdout)
     if not data:
         tail = _strip_ansi(stdout).strip()[-400:] or _log_tail(log, start)
@@ -1512,7 +1537,7 @@ def _zcode_session(member: MemberConfig, env: dict[str, str], model: str, effort
         status = ""
         sent = request("session/send", {"sessionId": session, "modelSelection": actual, "content": prompt})
         if not sent.get("accepted") or sent.get("sessionId") != session:
-            raise Fail("ZCode 未确认接收任务，请核对该会话状态。")
+            raise Uncertain("ZCode 未确认接收任务，请核对该会话状态。")
         while not status:
             receive()
         if status != "prompt_completed":
@@ -1559,7 +1584,7 @@ def call_zcode(
     try:
         args = member["cmd"] + ["-p", cli_prompt, "--cwd", folder, "--json"] + (["--resume", resume] if resume else [])
         start = log.tell()
-        _, stdout = _run_subprocess(
+        returncode, stdout = _run_subprocess(
             args,
             cwd=folder,
             env=env,
@@ -1570,6 +1595,7 @@ def call_zcode(
     finally:
         if temp_prompt and os.path.exists(temp_prompt):
             os.remove(temp_prompt)
+    _check_cli_exit("ZCode", returncode, stdout, log, start)
     text = stdout.strip()
     data = _extract_json_object(text)
     if not str(data.get("response") or "").strip():
@@ -1603,7 +1629,7 @@ def call_openclaw(
     elif effort:
         log.write(f"[深度] 场景默认想要 {effort}，OpenClaw 按这个模型自己的默认跑\n")
     start = log.tell()
-    _, stdout = _run_subprocess(
+    returncode, stdout = _run_subprocess(
         args,
         cwd=folder,
         env=environment(member),
@@ -1611,6 +1637,7 @@ def call_openclaw(
         stderr=log,
         timeout=max(1.0, deadline - time.time()),
     )
+    _check_cli_exit("OpenClaw", returncode, stdout, log, start)
     text = stdout.strip()
     data = _extract_json_object(text)
     if not str(data.get("final") or "").strip():
@@ -1655,11 +1682,11 @@ def _stdio_rpc(cmd: list[str], env: dict[str, str], folder: str, log: TextIO, de
 
     def exited_error() -> Fail:
         if zcode:
-            return Fail("ZCode 会话中途退出，请检查客户端是否支持 app-server --stdio 以及平台配置。")
+            return Uncertain("ZCode 会话中途退出，请检查客户端是否支持 app-server --stdio 以及平台配置。")
         tail = _log_tail(log, start)
         if tail and AUTH_ERROR_RE.search(tail):
             return Fail("它还没登录，请用户自己在终端里登录一次：" + tail)
-        return Fail("它中途退出了：" + tail if tail else "它中途退出了，原因看进度日志")
+        return Uncertain("它中途退出了：" + tail if tail else "它中途退出了，原因看进度日志")
 
     def send(message: dict[str, Any]) -> None:
         assert proc.stdin is not None
@@ -1673,7 +1700,7 @@ def _stdio_rpc(cmd: list[str], env: dict[str, str], folder: str, log: TextIO, de
         while True:
             remaining = deadline - time.time()
             if remaining <= 0:
-                raise Fail("超过时限没答完，已停下")
+                raise Uncertain("会话超时，请核实客户端是否已经停止")
             try:
                 line = inbox.get(timeout=min(5, remaining))
             except queue.Empty:
@@ -1716,11 +1743,13 @@ def _stdio_rpc(cmd: list[str], env: dict[str, str], folder: str, log: TextIO, de
             proc.stdin.close()
         except OSError:
             pass
-        if zcode:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(2)
+        # ACP 和 ZCode 都可能在关闭输入后异步释放工作目录及临时文件。
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(2)
         _terminate_process(proc)
         reader.join(timeout=1)
+        if proc.poll() is None:
+            raise Uncertain("客户端尚未确认退出，保留本次工作目录和临时文件。")
 
 
 def call_acp(
@@ -1737,6 +1766,7 @@ def call_acp(
     """A minimal Agent Client Protocol client: one session, one prompt, then the agent is shut down."""
     session = resume or ""
     state: dict[str, Any] = {"parts": [""], "running": False}
+    tool_kinds: dict[str, str] = {}
     problems: list[str] = []
     option_updates: dict[str, list[dict[str, Any]]] = {}
 
@@ -1760,6 +1790,9 @@ def call_acp(
             elif update.get("sessionUpdate") == "agent_message_chunk" and (update.get("content") or {}).get("type") == "text":
                 state["parts"][-1] += update["content"].get("text", "")
             elif update.get("sessionUpdate") == "tool_call":
+                tool_id = update.get("toolCallId")
+                if isinstance(tool_id, str) and tool_id:
+                    tool_kinds[tool_id] = str(update.get("kind") or "").lower()
                 log.write(f"[工具] {update.get('kind', '')} {update.get('title', '')}\n")
                 log.flush()
                 state["parts"].append("")
@@ -1770,13 +1803,29 @@ def call_acp(
             asked = params.get("toolCall") or {}
             opts = params.get("options") or []
             kind = str(asked.get("kind") or "").lower()
-            # 只读场景不代批写操作、任意命令或永久授权，未标明用途也不猜测。
-            grants = ("allow_once", "allow_always")
-            if not write:
-                grants = ("allow_once",) if kind in ("read", "search", "think") else ()
-            option = next((o for grant in grants for o in opts if o.get("kind") == grant), None)
-            if not option and not write and not problems:
-                problems.append("只读场景已拒绝额外权限，请核实本轮检查的覆盖范围")
+            # Kimi 在工具通知里标记类型，随后的授权消息可能只带相同的调用 ID 和路径。
+            tool_id = asked.get("toolCallId")
+            announced = tool_kinds.pop(tool_id, "") if isinstance(tool_id, str) else ""
+            if member.get("edits_only") and not kind:
+                kind = announced
+            # 单项任务不授予永久权限。只读场景仅允许明确的查看操作。
+            allowed = kind in ("read", "search", "think") or (
+                write and (not member.get("edits_only") or kind in ("edit", "write"))
+            )
+            if member.get("edits_only"):
+                # 无人值守时拒绝工具明确指向副本以外的权限请求。
+                if (announced and announced != kind) or (kind in ("edit", "write") and not asked.get("locations")):
+                    allowed = False
+                for location in asked.get("locations") or []:
+                    target = location.get("path") if isinstance(location, dict) else None
+                    if not isinstance(target, str) or not target or not (
+                        Path(folder) / target
+                    ).resolve().is_relative_to(Path(folder).resolve()):
+                        allowed = False
+                        break
+            option = next((o for o in opts if o.get("kind") == "allow_once"), None) if allowed else None
+            if not option and not problems:
+                problems.append("已拒绝超出本轮范围的权限申请，请核实未完成的操作")
             log.write(f"[{'允许' if option else '拒绝'}] {kind} {asked.get('title', '')}\n")
             log.flush()
             outcome = {"outcome": "selected", "optionId": option["optionId"]} if option else {"outcome": "cancelled"}
@@ -1952,6 +2001,7 @@ def call(
         resolved_member.update(provider=provider, task=(once or {}).get("task", ""), external_diff=external_diff)
     elif member["kind"] == "acp":
         resolved_member["explicit_options"] = tuple(k for k in ("model", "effort") if (once or {}).get(k))
+        resolved_member["edits_only"] = (once or {}).get("protocol") == "scheduler"
     if name != me:
         resolved_member["report_for"] = name
         if member["kind"] != "acp":
@@ -1979,7 +2029,7 @@ def call(
     except subprocess.TimeoutExpired:
         tail = " ".join(_log_tail(log, log_start, 240).split())
         detail = f"（最后日志：{tail}）" if tail else ""
-        raise Fail(f"超过 {limit_min:g} 分钟没答完，已停下{detail}")
+        raise Uncertain(f"超过 {limit_min:g} 分钟未获得完整回执，请核实客户端是否已经停止{detail}")
     except FileNotFoundError:
         raise Fail(f"找不到 {name} 的程序：{resolved_member['cmd'][0]}，重新跑一次 setup", 1)
     finally:
@@ -2477,12 +2527,13 @@ def test(args: list[str]) -> None:
 
 
 def run(args: list[str]) -> None:
-    switched = flags(args, "--allow-dirty", "--force")
+    switched = flags(args, "--allow-dirty", "--force", "--json")
+    structured = "json" in switched
     extra = options(args, "--resume", "--to", "--me", "--diff", "--provider", "--model", "--effort")
     if len(args) != 3 or not os.path.isdir(args[1]) or not args[2].strip():
         raise Fail(
             "用法：run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <你自己的成员名>] "
-            "[--resume <会话 ID>] [--diff <基线|HEAD>] [--provider P] [--model M] [--effort E] [--allow-dirty] [--force]",
+            "[--resume <会话 ID>] [--diff <基线|HEAD>] [--provider P] [--model M] [--effort E] [--allow-dirty] [--force] [--json]",
             1,
         )
     once = {key: extra[key] for key in ("provider", "model", "effort") if key in extra}
@@ -2492,6 +2543,22 @@ def run(args: list[str]) -> None:
         raise Fail("--provider 和 --model 需要明确指定目标成员。", 1)
     config = load()
     scene, folder = scene_of(args[0]), os.path.realpath(args[1])
+    if structured:
+        once["protocol"] = "scheduler"
+        if scene["id"] == "review":
+            if scene["write"] or scene["exec"]:
+                raise Fail("自动审查要求只读且禁止运行项目代码，请检查场景配置。", 1)
+            # 保留审查范围和严重性规则，明确覆盖面向人的列表格式。
+            protocol = (
+                '本轮供调度器处理，用以下格式替换前面的文本清单。只输出一个 JSON 对象，不要代码围栏。'
+                '核实完整候选后无问题返回 {"verdict":"pass","findings":[]}。'
+                '有可复现的问题时返回 {"verdict":"repair","findings":[{"path":"相对文件路径","problem":"反例、影响和修改要求"}]}。'
+                '路径必须指向本次交付的实现文件。材料不足或不能判断时返回 {"verdict":"blocked","findings":[]}。'
+            )
+            scene["first"] += "\n" + protocol
+            scene["again"] += "\n" + protocol
+        elif scene["id"] == "work" and not scene["write"]:
+            raise Fail("自动实施要求可写的 work 场景。", 1)
     me = detect_me(config, extra.get("me"))
     raw_resume = extra.get("resume", "")
     told, resume = "", ""
@@ -2507,7 +2574,12 @@ def run(args: list[str]) -> None:
     if told and extra.get("to") and told != extra["to"]:
         raise Fail(f"--to {extra['to']} 与 --resume 里的成员 {told} 不一致，请只保留正确的那个。", 1)
     task_path = os.path.expanduser(args[2])
-    if os.path.isfile(task_path):
+    if structured and args[2] == "-":
+        try:
+            task = sys.stdin.buffer.read().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise Fail("自动派发要求任务正文使用 UTF-8", 1)
+    elif os.path.isfile(task_path):
         try:
             with open(task_path, encoding="utf-8") as f:
                 task = f.read()
@@ -2585,8 +2657,9 @@ def run(args: list[str]) -> None:
         if "diff" in extra or (scene["diff"] and not resume):
             diff_block, temp_diff_path = collect_diff(folder, task, extra.get("diff"))
         prompt = compose_prompt(scene, folder, task, resume=bool(resume), diff_block=diff_block)
-        with tempfile.NamedTemporaryFile("w+", prefix=f"cast-{scene['id']}.", suffix=".log", delete=False, encoding="utf-8") as log:
-            say(f"准备交给 {name}（{scene['name']}，{'能改这个目录' if scene['write'] else '只看不改'}），进度日志：{log.name}")
+        with tempfile.NamedTemporaryFile("w+", prefix=f"cast-{scene['id']}.", suffix=".log", delete=structured, encoding="utf-8") as log:
+            say(f"准备交给 {name}（{scene['name']}，{'能改这个目录' if scene['write'] else '只看不改'}）"
+                + ("" if structured else f"，进度日志：{log.name}"))
             started = time.time()
             got = None
             try:
@@ -2596,7 +2669,7 @@ def run(args: list[str]) -> None:
                     raise Fail("没拿到回答，原因看进度日志")
             except Fail as err:
                 if err.code == 2:
-                    note_failure(name, str(err))
+                    note_failure(name, "本次自动派发未完成" if structured else str(err))
                     m_info = config["members"][name]
                     if AUTH_ERROR_RE.search(str(err)) and m_info.get("login"):
                         login_cmd = _format_cmd([newest(m_info["cmd"][0]) or m_info["cmd"][0]] + m_info["login"])
@@ -2635,6 +2708,13 @@ def run(args: list[str]) -> None:
                 latest_cfg["tested"][name] = updated_t
                 save(latest_cfg)
 
+    if structured:
+        print(json.dumps({"member": name, "scene": scene["id"], "session": got.get("session") or "",
+                          "answer": got["answer"].strip() if not problems else "",
+                          "status": "warning" if problems else "completed"}, ensure_ascii=False))
+        if problems:
+            sys.exit(3)
+        return
     print(got["answer"].rstrip())
     who = config["members"][name].get("short") or name
     if problems:
@@ -2683,6 +2763,9 @@ def main() -> None:
             raise Fail("你是被派来做事的那一个，不能再往下派；直接自己做，做不了的写进交回里。", 5)
         COMMANDS[args[0]](args[1:])
     except Fail as error:
+        if args[0] == "run" and "--json" in args:
+            print(json.dumps({"status": "uncertain" if isinstance(error, Uncertain) else "failed"}))
+            sys.exit(error.code)
         say(str(error))
         if re.search(r"EPERM|EACCES|not permitted|permission denied", str(error), re.I):
             say("像是你自己被关在沙箱里：另一家助手要联网、要写它自己的数据目录，这条命令得申请在沙箱外运行。")

@@ -16,7 +16,7 @@
 
 仓库无应用构建链。插件主要使用 Python 3 和 Markdown，部分技能使用 Node.js 脚本。
 
-## 11 个插件技能的使用说明
+## 12 个插件技能的使用说明
 
 按用户要的交付结果选择主技能。完整插件使用表中的调用名，按目录安装的宿主使用冒号后的短名。下表链接指向对应技能的实际说明。
 
@@ -30,7 +30,8 @@
 | [`wenxu-ai:project-doc-manager`](wenxu-ai/skills/project-doc-manager/SKILL.md) | 核对代码与文档，按需初始化、同步或审计项目文档和接口说明。 |
 | [`wenxu-ai:project-diagrams`](wenxu-ai/skills/project-diagrams/SKILL.md) | 依据仓库证据绘制或维护架构、流程、时序、数据流和生命周期图。 |
 | [`wenxu-ai:project-packager`](wenxu-ai/skills/project-packager/SKILL.md) | 检查打包部署流程、构建和校验制品。发布遵守授权范围。 |
-| [`wenxu-ai:agent-cast`](wenxu-ai/skills/agent-cast/SKILL.md) | 按用户要求查询其他助手的模型，分派任务或征求独立意见。 |
+| [`wenxu-ai:multi-ai`](wenxu-ai/skills/multi-ai/SKILL.md) | 多助手分工开发默认无人值守，在授权范围内自动分派、失败换人、集成、审查返修、严格验收和安全回收。明确只看方案或暂不执行时才只读预览。 |
+| [`wenxu-ai:agent-cast`](wenxu-ai/skills/agent-cast/SKILL.md) | 按用户要求查询模型、分派单项任务或征求独立意见。也负责多助手调度中已获准的跨客户端调用。 |
 | [`wenxu-ai:rea-craft`](wenxu-ai/skills/rea-craft/SKILL.md) | 对照获授权的原版软件、界面或行为证据，核实差异并按要求修复。 |
 | [`wenxu-ai:work-system-review`](wenxu-ai/skills/work-system-review/SKILL.md) | 审查个人或团队的工作方式，识别重复劳动并设计可验证的改进。 |
 

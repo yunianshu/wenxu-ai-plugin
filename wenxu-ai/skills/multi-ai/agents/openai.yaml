@@ -1,0 +1,8 @@
+interface:
+  display_name: 多 AI 任务调度
+  short_description: 默认无人值守分派、换人、审查返修和安全回收，明确只看方案时预览
+  default_prompt: 使用 $multi-ai 协调多个助手完成开发，默认在授权范围内无人值守执行到严格验收通过或遇到阻塞。仅明确要求只看方案时预览。
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  allow_implicit_invocation: true
